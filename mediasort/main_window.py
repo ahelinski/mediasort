@@ -4,9 +4,9 @@ from pathlib import Path
 
 from PySide6.QtWidgets import (
     QMainWindow, QStackedWidget, QApplication, QLabel, QPushButton,
-    QVBoxLayout, QHBoxLayout, QWidget, QMessageBox,
+    QVBoxLayout, QHBoxLayout, QWidget, QMessageBox, QFrame,
 )
-from PySide6.QtCore import Qt, QEvent, QTimer, QUrl
+from PySide6.QtCore import Qt, QEvent, QSize, QTimer, QUrl
 from PySide6.QtGui import (
     QCursor, QFontMetrics, QKeyEvent, QMouseEvent, QWheelEvent,
 )
@@ -14,7 +14,7 @@ from PySide6.QtMultimedia import QMediaPlayer
 
 from .config import Settings
 from .i18n import tr, tr_plural
-from . import styles
+from . import icons, styles
 from .tag_hierarchy import is_under as _tag_path_is_under
 from .key_utils import matches_any, matching_trigger
 from .file_scanner import scan_media, kind_for_path
@@ -25,7 +25,7 @@ from .browse_dialog import BrowseDialog
 from .cut_dialog import CutDialog, format_time
 from .tags_db import TagsDatabase
 from .tag_assign_dialog import TagAssignDialog
-from .tag_management_dialog import TagManagementDialog
+from .tag_management_dialog import TagManagementDialog, edit_tag_entry
 from .tag_browse_dialog import TagBrowseDialog
 from .manage_tags_dialog import ManageTagsDialog
 from .db_management_dialog import DbManagementDialog
@@ -51,11 +51,13 @@ def _format_ms(ms):
 # _visible_timestamp_tags.
 MAX_VISIBLE_TIMESTAMP_TAGS = 20
 
-# Hover behaviour of the tag overlay. Exactly one row is revealed at a time.
-# A small buffer around each row keeps a tiny slip from losing that row, a
-# move to another row switches immediately, and leaving every row+buffer hides
-# the active row only after HOVER_HIDE_DELAY_MS. The poll timer catches
-# transitions inside the buffer/gaps where no widget Enter/Leave event occurs.
+# Hover behaviour of the tag overlay. Only one tag at a time shows its
+# action strip; the strip floats over its label (right-aligned) outside the
+# row layout, so showing it never moves the labels. The active tag's hover
+# area includes its label and the visible strip (plus this small buffer);
+# moving to another label switches immediately, and leaving all of them hides
+# the strip after HOVER_HIDE_DELAY_MS. The poll timer catches transitions
+# inside the strip/buffer where no tag widget Enter/Leave event occurs.
 HOVER_HIDE_DELAY_MS = 250
 HOVER_BUFFER_PX = 6
 HOVER_POLL_MS = 30
@@ -239,39 +241,75 @@ def _pause_video_while_open(f):
 
     return wrapper
 
-class _HoverScoreRow(QWidget):
-    """One tag row with its "-"/"+" score buttons, shown on mouse-over.
+class _HoverTagActions(QFrame):
+    """The -/+/pencil strip shown over the label of the hovered tag.
 
-    The buttons are hidden by default and become visible while this row is
-    the single active row. MainWindow owns that choice - one row at a time,
-    with a small pixel buffer, immediate switching and only one hide timer -
-    and calls ``set_revealed()``. This widget only notifies it when the
-    pointer enters, leaves or moves over the row or any of its children; the
-    row itself keeps no hover timer."""
+    It is parented to the main stack, outside the tag row layout, so
+    showing it never changes the row geometry or moves a tag. MainWindow
+    (``_position_chip_actions``) right-aligns the strip to the label and
+    lets it extend left over a neighbour when the label is short.
+    """
 
-    def __init__(self, on_resize, on_hover=None, parent=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self._on_resize = on_resize
+        self.setObjectName("hoverTagActions")
+        self.setFrameShape(QFrame.NoFrame)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(styles.TAG_ACTION_BAR)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        self._layout = layout
+        self.buttons = []
+        self.hide()
+
+    def add_button(self, button):
+        self._layout.addWidget(button)
+        self.buttons.append(button)
+
+    def finish(self):
+        self.adjustSize()
+
+
+class _OverlayChip:
+    """One tag label and the action strip belonging to it."""
+
+    __slots__ = ("button", "actions")
+
+    def __init__(self, button, actions):
+        self.button = button
+        self.actions = actions
+
+
+class _HoverScoreRow(QWidget):
+    """One row of tag labels on the media overlay.
+
+    The row contains only the tag labels (and an optional "+N" marker).
+    The three action buttons of a tag live in a separate _HoverTagActions
+    strip, which MainWindow positions over the active label. Showing or
+    hiding the strip therefore never changes this row's width, height or
+    label positions. The row only notifies MainWindow when the pointer
+    enters, leaves or moves over its labels.
+    """
+
+    def __init__(self, on_hover=None, parent=None):
+        super().__init__(parent)
         self._on_hover = on_hover
-        self._buttons = []
-        self._revealed = False
+        self._chips = []
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
         self._layout = layout
         self.setMouseTracking(True)
 
-    def add_chip(self, chip, down, up):
-        """Lay out ``[down] chip [up]``, hiding both score buttons."""
-        self._layout.addWidget(down)
+    def add_chip(self, chip, actions):
+        """Add one tag label and remember its floating action strip."""
         self._layout.addWidget(chip)
-        self._layout.addWidget(up)
-        self._buttons.extend((down, up))
-        for button in (down, up):
-            button.setVisible(False)
-        for widget in (down, chip, up):
-            widget.setMouseTracking(True)
-            widget.installEventFilter(self)
+        chip.setMouseTracking(True)
+        chip.installEventFilter(self)
+        record = _OverlayChip(chip, actions)
+        self._chips.append(record)
+        return record
 
     def add_widget(self, widget):
         self._layout.addWidget(widget)
@@ -281,16 +319,6 @@ class _HoverScoreRow(QWidget):
     def set_spacing_for_chips(self, spacing):
         """Spacing between the chips of a grid row (default 2 px)."""
         self._layout.setSpacing(spacing)
-
-    def set_revealed(self, revealed):
-        """Show/hide the score buttons (also the test hook)."""
-        if revealed == self._revealed:
-            return
-        self._revealed = revealed
-        for button in self._buttons:
-            button.setVisible(revealed)
-        if self._on_resize is not None:
-            self._on_resize()
 
     def _notify_hover(self):
         if self._on_hover is not None:
@@ -381,11 +409,13 @@ class MainWindow(QMainWindow):
         self.timestamp_tags_layout.setSpacing(3)
         self.timestamp_tags_layout.setAlignment(Qt.AlignRight | Qt.AlignTop)
         self._timestamp_tag_buttons = []
-        # Hover state of the tag overlay: one active row, a short delay only
-        # when the pointer leaves every row+buffer, and a small poll so
-        # buffer/gap transitions without widget events are noticed too.
+        # Hover state of the tag overlay: exactly one active tag gets its
+        # action strip; the strip is a child of the stack outside the row
+        # layout, so showing it never moves the labels. The small poll covers
+        # transitions into/out of the strip and across gaps.
         self._hover_rows = []
-        self._active_hover_row = None
+        self._active_hover_chip = None
+        self._hover_action_bars = []
         self._updating_overlay_hover = False
         self._hover_hide_timer = QTimer(self)
         self._hover_hide_timer.setSingleShot(True)
@@ -984,8 +1014,14 @@ class MainWindow(QMainWindow):
         self._timestamp_tag_buttons = []
         self._hover_hide_timer.stop()
         self._hover_poll_timer.stop()
-        self._active_hover_row = None
+        self._active_hover_chip = None
         self._hover_rows = []
+        # Action strips are children of the stack (not of the row), so they
+        # must be removed together with the overlay they belonged to.
+        for actions in self._hover_action_bars:
+            actions.hide()
+            actions.deleteLater()
+        self._hover_action_bars = []
         self._visible_keys = []
         self._whole_file_keys = []
         while self.timestamp_tags_layout.count():
@@ -1086,6 +1122,29 @@ class MainWindow(QMainWindow):
         self.tags_db.change_score(name, path, timestamp_sec, delta)
         self._update_timestamp_tags()
         self._update_time_label()
+
+    @_pause_video_while_open
+    def _edit_overlay_tag(self, name, timestamp_sec):
+        """Open the shared Edit Tag form for a chip of the current file."""
+        path = self.current_path()
+        if not path:
+            return
+        score = self._tag_score(name, timestamp_sec)
+        was_dialog_open = self._dialog_open
+        # The editor is modal: block the global shortcuts while the user
+        # types a tag name/time (F1 help keeps its own early path).
+        self._dialog_open = True
+        try:
+            changed = edit_tag_entry(
+                self, self.tags_db, path, name, timestamp_sec, score,
+                on_show_timestamp=self.video_viewer.go_to_timestamp,
+            )
+        finally:
+            self._dialog_open = was_dialog_open
+        if changed:
+            self._update_timestamp_tags()
+            self._update_time_label()
+        QTimer.singleShot(0, self._update_overlay_hover)
 
     # -- "skip" tags ------------------------------------------------------
     def _skip_tag_names(self):
@@ -1269,13 +1328,15 @@ class MainWindow(QMainWindow):
             row.add_widget(more)
 
     def _make_score_chip(self, row, name, score, timestamp_sec):
-        """Add one tag chip - with its "+"/"-" score buttons - to `row`
-        (a _HoverScoreRow) and return the chip button.
+        """Add one tag chip to `row` and return its label button.
 
+        The three action buttons live in a floating _HoverTagActions strip
+        (a child of the main stack), not in the row layout. MainWindow shows
+        the strip only for the active tag and positions it over that label.
         ``timestamp_sec`` is None for a whole-file tag: clicking its name
         does nothing (there is no moment to seek to), while a timestamp chip
-        seeks to its second on press. The score buttons stay hidden until
-        the pointer is over the row."""
+        seeks to its second on press.
+        """
         if timestamp_sec is None:
             text = tr(
                 "main_window.whole_file_tag_button_scored" if score
@@ -1292,7 +1353,8 @@ class MainWindow(QMainWindow):
                 score=score,
             )
 
-        down = QPushButton("\u2212", row)      # −
+        actions = _HoverTagActions(self.stack)
+        down = QPushButton("\u2212", actions)      # −
         down.setStyleSheet(styles.SCORE_BUTTON_LARGE)
         down.setFixedSize(26, 26)
         down.setCursor(Qt.PointingHandCursor)
@@ -1300,6 +1362,7 @@ class MainWindow(QMainWindow):
         down.clicked.connect(
             lambda _checked=False, n=name, t=timestamp_sec: self._change_tag_score(n, t, -1)
         )
+        actions.add_button(down)
 
         button = QPushButton(text, row)
         self._set_timestamp_tag_button_active(
@@ -1314,7 +1377,7 @@ class MainWindow(QMainWindow):
                 lambda timestamp=timestamp_sec: self.video_viewer.go_to_timestamp(timestamp)
             )
 
-        up = QPushButton("+", row)
+        up = QPushButton("+", actions)
         up.setStyleSheet(styles.SCORE_BUTTON_LARGE)
         up.setFixedSize(26, 26)
         up.setCursor(Qt.PointingHandCursor)
@@ -1322,68 +1385,125 @@ class MainWindow(QMainWindow):
         up.clicked.connect(
             lambda _checked=False, n=name, t=timestamp_sec: self._change_tag_score(n, t, +1)
         )
+        actions.add_button(up)
 
-        row.add_chip(button, down, up)
+        edit = QPushButton(actions)
+        edit.setIcon(icons.pencil_icon())
+        edit.setIconSize(QSize(16, 16))
+        edit.setFixedSize(26, 26)
+        edit.setFlat(True)
+        edit.setCursor(Qt.PointingHandCursor)
+        edit.setToolTip(tr("tag_manage.edit_tooltip"))
+        edit.setStyleSheet(styles.ICON_BUTTON)
+        edit.clicked.connect(
+            lambda _checked=False, n=name, t=timestamp_sec: self._edit_overlay_tag(n, t)
+        )
+        actions.add_button(edit)
+        actions.finish()
+        self._hover_action_bars.append(actions)
+        row.add_chip(button, actions)
         return button
 
     def _hover_row(self):
-        """A right-aligned row whose score buttons show on mouse-over."""
+        """A right-aligned row of tag labels; MainWindow handles hovering."""
         row = _HoverScoreRow(
-            on_resize=self._resize_tag_overlay,
             on_hover=self._update_overlay_hover,
             parent=self.timestamp_tags_widget,
         )
         self._hover_rows.append(row)
         return row
 
-    def _overlay_hover_target(self):
-        """The one row under the pointer, or within the pixel buffer.
+    @staticmethod
+    def _hover_rect_distance(rect, position):
+        """Distance (dx, dy) from `position` to a rect; (0, 0) inside."""
+        dx = max(rect.left() - position.x(), 0,
+                 position.x() - rect.right())
+        dy = max(rect.top() - position.y(), 0,
+                 position.y() - rect.bottom())
+        return dx, dy
 
-        When buffered hit areas of two rows overlap, the nearer row wins
-        (the currently active row wins an exact tie). This makes moving down
-        the list switch rows immediately instead of leaving several open.
+    def _overlay_hover_target(self):
+        """The one tag under the pointer (or within its buffer).
+
+        The visible action strip of the active tag is checked first: it is
+        drawn over its label and can extend over a neighbouring short-label
+        tag. While the pointer is on any of its buttons the active tag must
+        stay active. Otherwise the nearest label within the buffer wins;
+        an exact tie keeps the currently active tag.
         """
         position = QCursor.pos()
+        active = self._active_hover_chip
+        if active is not None and active.actions.isVisible():
+            rect = active.actions.rect().translated(
+                active.actions.mapToGlobal(active.actions.rect().topLeft())
+            )
+            dx, dy = self._hover_rect_distance(rect, position)
+            if dx <= HOVER_BUFFER_PX and dy <= HOVER_BUFFER_PX:
+                return active
+
         target = None
         best_key = None
-        for index, row in enumerate(self._hover_rows):
+        for row_index, row in enumerate(self._hover_rows):
             if not row.isVisible():
                 continue
-            rect = row.rect().translated(row.mapToGlobal(row.rect().topLeft()))
-            dx = max(rect.left() - position.x(), 0,
-                     position.x() - rect.right())
-            dy = max(rect.top() - position.y(), 0,
-                     position.y() - rect.bottom())
-            if dx > HOVER_BUFFER_PX or dy > HOVER_BUFFER_PX:
-                continue
-            key = (
-                dx * dx + dy * dy,
-                0 if row is self._active_hover_row else 1,
-                index,
-            )
-            if best_key is None or key < best_key:
-                best_key = key
-                target = row
+            for chip_index, record in enumerate(row._chips):
+                chip = record.button
+                if not chip.isVisible():
+                    continue
+                rect = chip.rect().translated(
+                    chip.mapToGlobal(chip.rect().topLeft())
+                )
+                dx, dy = self._hover_rect_distance(rect, position)
+                if dx > HOVER_BUFFER_PX or dy > HOVER_BUFFER_PX:
+                    continue
+                key = (
+                    dx * dx + dy * dy,
+                    0 if record is active else 1,
+                    row_index,
+                    chip_index,
+                )
+                if best_key is None or key < best_key:
+                    best_key = key
+                    target = record
         return target
 
-    def _set_active_hover_row(self, row):
-        """Exactly one row may be revealed at a time."""
-        if row is self._active_hover_row:
+    def _position_chip_actions(self, record):
+        """Place a tag's action strip right-aligned over its label.
+
+        The strip is outside the row layout, so this moves only the buttons;
+        the label (and every other tag) stays in place. The last button's
+        right edge matches the label's right edge.
+        """
+        actions = record.actions
+        chip = record.button
+        top_left = chip.mapTo(self.stack, chip.rect().topLeft())
+        x = top_left.x() + chip.width() - actions.width()
+        y = top_left.y() + (chip.height() - actions.height()) // 2
+        actions.move(x, y)
+        actions.raise_()
+
+    def _set_active_hover_chip(self, record):
+        """Exactly one tag may have its action strip visible at a time."""
+        if record is self._active_hover_chip:
+            if record is not None:
+                self._position_chip_actions(record)
             return
-        old = self._active_hover_row
-        self._active_hover_row = row
+        old = self._active_hover_chip
+        self._active_hover_chip = record
         if old is not None:
-            old.set_revealed(False)
-        if row is not None:
-            row.set_revealed(True)
+            old.actions.hide()
+        if record is not None:
+            self._position_chip_actions(record)
+            record.actions.show()
+            record.actions.raise_()
 
     def _clear_overlay_hover(self):
         self._hover_hide_timer.stop()
         self._hover_poll_timer.stop()
-        self._set_active_hover_row(None)
+        self._set_active_hover_chip(None)
 
     def _update_overlay_hover(self):
-        """Recompute the single active row from the real cursor position."""
+        """Recompute the single active tag from the real cursor position."""
         if self._updating_overlay_hover:
             return
         self._updating_overlay_hover = True
@@ -1397,10 +1517,10 @@ class MainWindow(QMainWindow):
             target = self._overlay_hover_target()
             if target is not None:
                 self._hover_hide_timer.stop()
-                self._set_active_hover_row(target)
+                self._set_active_hover_chip(target)
                 if not self._hover_poll_timer.isActive():
                     self._hover_poll_timer.start()
-            elif self._active_hover_row is not None:
+            elif self._active_hover_chip is not None:
                 if not self._hover_poll_timer.isActive():
                     self._hover_poll_timer.start()
                 if not self._hover_hide_timer.isActive():
@@ -1413,7 +1533,7 @@ class MainWindow(QMainWindow):
             self._updating_overlay_hover = False
 
     def _hide_overlay_hover(self):
-        """250 ms passed outside every row+buffer: hide the active row."""
+        """250 ms passed outside every tag + visible action strip."""
         if self._updating_overlay_hover:
             return
         self._updating_overlay_hover = True
@@ -1429,37 +1549,14 @@ class MainWindow(QMainWindow):
             target = self._overlay_hover_target()
             if target is not None:
                 self._hover_hide_timer.stop()
-                self._set_active_hover_row(target)
+                self._set_active_hover_chip(target)
                 if not self._hover_poll_timer.isActive():
                     self._hover_poll_timer.start()
                 return
-            self._set_active_hover_row(None)
+            self._set_active_hover_chip(None)
             self._hover_poll_timer.stop()
         finally:
             self._updating_overlay_hover = False
-
-    def _resize_tag_overlay(self):
-        """Keep the right-aligned overlay fitting its rows after a row grew or
-        shrank.
-
-        The layout chain caches the size hints: the container only shrinks
-        back once the row layouts themselves are activated, which plain
-        adjustSize() does not do."""
-        layout = self.timestamp_tags_widget.layout()
-        if layout is None:
-            return
-        for index in range(layout.count()):
-            widget = layout.itemAt(index).widget()
-            inner = widget.layout() if widget is not None else None
-            if inner is not None:
-                inner.invalidate()
-                inner.activate()
-        layout.invalidate()
-        layout.activate()
-        # Not clamped to the window: a very wide row extends past the right
-        # edge instead of losing its "-" button on the left side.
-        self.timestamp_tags_widget.resize(self.timestamp_tags_widget.sizeHint())
-        self._position_overlays()
 
     def _positive_setting(self, key, default):
         """Read an integer setting that must be at least 1."""
@@ -1754,6 +1851,11 @@ class MainWindow(QMainWindow):
         x_tags = w - self.timestamp_tags_widget.width() - margin
         self.timestamp_tags_widget.move(max(x_tags, 0), y_tags)
         self.timestamp_tags_widget.raise_()
+        # The action strip lives above the overlay; keep it anchored while
+        # the window/layout moves, and keep it on top of the overlay.
+        active = getattr(self, "_active_hover_chip", None)
+        if active is not None:
+            self._position_chip_actions(active)
 
     # ------------------------------------------------------------------
     def resizeEvent(self, event):
@@ -1810,18 +1912,31 @@ class MainWindow(QMainWindow):
             return dialog._handle_key(event, obj)
         return False
 
+    def _is_hover_action_widget(self, widget):
+        """Whether `widget` is one of the floating tag action strips."""
+        if not isinstance(widget, QWidget):
+            return False
+        return any(
+            widget is actions or actions.isAncestorOf(widget)
+            for actions in self._hover_action_bars
+        )
+
     def _is_timestamp_tag_click(self, obj, event=None) -> bool:
-        """Whether an event is aimed at the timestamp-tag overlay.
+        """Whether an event is aimed at the tag overlay or its action strip.
 
         The application-wide filter does not always report the button as
         ``obj``: depending on the Qt backend it may be its parent or the
         stacked page below it.  Check the widget physically under the mouse
         too, so MouseLeft can never steal a timestamp-tag click.
-        """
-        if self.timestamp_tags_widget.isHidden():
-            return False
 
-        if isinstance(obj, QWidget) and (
+        The action strips are parented to the main stack rather than the
+        overlay (so they are not clipped and do not affect the row layout),
+        which is why they are checked separately here.
+        """
+        overlay_hidden = self.timestamp_tags_widget.isHidden()
+        if self._is_hover_action_widget(obj):
+            return True
+        if not overlay_hidden and isinstance(obj, QWidget) and (
             obj is self.timestamp_tags_widget
             or self.timestamp_tags_widget.isAncestorOf(obj)
         ):
@@ -1834,9 +1949,15 @@ class MainWindow(QMainWindow):
         else:
             global_position = event.globalPos()
         target = QApplication.widgetAt(global_position)
-        return isinstance(target, QWidget) and (
-            target is self.timestamp_tags_widget
-            or self.timestamp_tags_widget.isAncestorOf(target)
+        if self._is_hover_action_widget(target):
+            return True
+        return (
+            not overlay_hidden
+            and isinstance(target, QWidget)
+            and (
+                target is self.timestamp_tags_widget
+                or self.timestamp_tags_widget.isAncestorOf(target)
+            )
         )
 
     def _is_video_progress_bar_click(self, obj, event: QMouseEvent) -> bool:
@@ -1887,10 +2008,13 @@ class MainWindow(QMainWindow):
             # The open dialog owns the input. The standalone Manage All Tags
             # window is non-modal and may not be the active window on every
             # platform, so its Escape is routed here explicitly: Escape
-            # closes that window, never the application.
+            # closes that window, never the application. A modal dialog above
+            # it (for example the Edit Tag form opened from the overlay) must
+            # get its own Escape first.
             if (self._manage_tags_window is not None
                     and isinstance(event, QKeyEvent)
-                    and event.key() == Qt.Key_Escape):
+                    and event.key() == Qt.Key_Escape
+                    and QApplication.activeModalWidget() is None):
                 self._manage_tags_window.reject()
                 return True
             return False  # let the open dialog handle its own bindings

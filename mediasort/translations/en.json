@@ -147,7 +147,7 @@
   "tag_manage.remove_tooltip": "Remove this tag from the file",
   "tag_manage.score_up_tooltip": "Increase the score by 1",
   "tag_manage.score_down_tooltip": "Decrease the score by 1",
-  "tag_manage.edit_tooltip": "Edit the tag name and time",
+  "tag_manage.edit_tooltip": "Open the tag editor",
   "tag_manage.edit_title": "Edit tag",
   "tag_manage.edit_name_label": "Tag name:",
   "tag_manage.edit_time_label": "Time (mm:ss):",
@@ -393,5 +393,9 @@
   "shortcuts_dialog.builtin.suggestions_hide": "Tag field suggestions — hide the suggestion list",
 
   "shortcuts_dialog.settings_file_tooltip": "Open the settings file in the default editor",
-  "shortcuts_dialog.open_settings_error": "Could not open the settings file in the default editor:\n{path}"
+  "shortcuts_dialog.open_settings_error": "Could not open the settings file in the default editor:\n{path}",
+
+  "tag_manage.edit_score_label": "Score: {score}",
+  "tag_manage.edit_time_minus_tooltip": "Subtract 1 second",
+  "tag_manage.edit_time_plus_tooltip": "Add 1 second"
 }

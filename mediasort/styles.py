@@ -269,11 +269,21 @@ SCORE_BUTTON = " ".join([
     f"QPushButton:disabled {{ color: {COLOR_TEXT_DISABLED}; }}",
 ])
 
+# Action strip overlaid on the label of the hovered tag: minus, plus and
+# pencil. It is parented outside the tag row, so showing it never changes
+# the row layout. The opaque background masks the label text underneath;
+# the strip has no outer margin/border so its right edge (and the right edge
+# of the last button) can align with the tag label's right edge.
+TAG_ACTION_BAR = " ".join([
+    f"QFrame#hoverTagActions {{ background-color: {COLOR_BG}; "
+    "border-radius: 3px; }",
+])
+
 # The "-"/"+" score buttons over the media are only revealed while the
-# pointer is over a tag row, so they can be considerably larger than the
-# inline version above (which is used inside the tag windows). They have no
-# background of their own: only the glyph shows over the media, with a
-# subtle tint while the pointer is directly on the button.
+# pointer is over the active tag, so they can be considerably larger than
+# the inline version above (which is used inside the tag windows). They
+# have no background of their own: only the glyph shows over the action
+# strip, with a subtle tint while the pointer is directly on the button.
 SCORE_BUTTON_LARGE = " ".join([
     f"QPushButton {{ color: {COLOR_TEXT}; background: transparent; "
     f"font-size: {FONT_SIZE_MESSAGE}px; font-weight: bold; padding: 0px; }}",

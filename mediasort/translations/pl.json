@@ -148,7 +148,7 @@
   "tag_manage.remove_tooltip": "Usuń ten tag z pliku",
   "tag_manage.score_up_tooltip": "Zwiększ ocenę o 1",
   "tag_manage.score_down_tooltip": "Zmniejsz ocenę o 1",
-  "tag_manage.edit_tooltip": "Edytuj nazwę tagu i czas",
+  "tag_manage.edit_tooltip": "Otwórz edytor tagu",
   "tag_manage.edit_title": "Edycja tagu",
   "tag_manage.edit_name_label": "Nazwa tagu:",
   "tag_manage.edit_time_label": "Czas (mm:ss):",
@@ -402,5 +402,9 @@
   "shortcuts_dialog.builtin.suggestions_hide": "Podpowiedzi w polu tagu — ukryj listę podpowiedzi",
 
   "shortcuts_dialog.settings_file_tooltip": "Otwórz plik ustawień w domyślnym edytorze",
-  "shortcuts_dialog.open_settings_error": "Nie udało się otworzyć pliku ustawień w domyślnym edytorze:\n{path}"
+  "shortcuts_dialog.open_settings_error": "Nie udało się otworzyć pliku ustawień w domyślnym edytorze:\n{path}",
+
+  "tag_manage.edit_score_label": "Ocena: {score}",
+  "tag_manage.edit_time_minus_tooltip": "Odejmij 1 sekundę",
+  "tag_manage.edit_time_plus_tooltip": "Dodaj 1 sekundę"
 }

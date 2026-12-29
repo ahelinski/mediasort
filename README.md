@@ -542,15 +542,17 @@ them.
   - Each row ends with the same small icons as the "Manage All Tags" window:
     - **`−` / `+`** — lower/raise the **score** of that entry by one. A score
       belongs to one entry (a tag on one file, or a tag at one second of a
-      video) and defaults to 0; it is shown next to the tag name in
-      after the name once it differs from 0, e.g. `Tag | 2 | 00:30`;
+      video) and defaults to 0; it is shown after the name once it differs
+      from 0, e.g. `Tag | 2 | 00:30`;
     - **magnifier** (timestamp tags only) — jumps to that moment;
-    - **pencil** — opens a small form to change that entry: the tag name
-      and, for a timestamp tag, the time (`mm:ss`). The entry is moved to
-      the new name/time on this file and **its score follows it** (a rename
-      or a new time never resets the rating); if it collides with an
-      existing entry the two merge and the higher score is kept, and the
-      old name disappears from this file;
+    - **pencil** — opens the tag editor. It shows the entry's score with
+      pending `−` / `+` buttons (applied on **Save**), the tag name, and for
+      a timestamp tag the time (`mm:ss`) with `−1s` / `+1s` buttons in the
+      same row. A magnifier (timestamp tags only) jumps to the time
+      currently typed, and a trash button removes this entry from the file
+      immediately. Saving moves the entry to the new name/time (a rename or
+      a new time never resets the rating; on a collision the two entries
+      merge and the higher score is kept) and applies the pending score;
     - **trash** — removes exactly that entry from the file (if the tag is
       assigned to several different seconds of the same video, only the
       chosen instance is removed, leaving the others untouched).
@@ -561,25 +563,31 @@ them.
 - While a video plays, all tags assigned to a specific time are visible in
   the top-right corner, below the time information. Clicking a `{TAG} | {MM:SS}`
   tag moves playback to the assigned second. Each chip shows the tag name and
-  its score (`Tag | 2 | 00:30`), and its **`−` / `+`** score buttons appear -
-  larger, for easy clicking - only while the mouse is **over that chip
-  row**; a chip whose score is below the minimum set in the Open/Browse
-  dialog is dimmed and skipped by the `E`/`Q` navigation. When more
-  timestamp tags exist than fit on screen (`max_visible_timestamp_tags`,
-  default 20), a **`...`** marker above/below the chips - shifted inwards
-  from the right edge by about five characters - shows that more tags wait
-  in that direction. Only **one row at a time** is revealed: switching to
-  another row is immediate, while the active row stays open through a 6 px
-  buffer and hides 250 ms after the pointer leaves all tag rows and their
-  buffers.
+  its score (`Tag | 2 | 00:30`). While the mouse is over a tag, only that
+  tag gets a floating action strip with **`−`**, **`+`** and a **pencil**
+  (opening the same tag editor); the strip lies **over the label**, aligned
+  so the pencil's right edge matches the label's right edge. The row layout
+  does not change and no tag moves. The active tag's hover area covers its
+  label and the visible buttons; for a short label the strip extends left
+  and can briefly cover part of a neighbouring tag, but the cursor is still
+  considered over the active tag until it leaves the label and buttons. A
+  chip whose score is below the minimum set in the Open/Browse dialog is
+  dimmed and skipped by the `E`/`Q` navigation. When more timestamp tags
+  exist than fit on screen (`max_visible_timestamp_tags`, default 20), a
+  **`...`** marker above/below the chips - shifted inwards from the right
+  edge by about five characters - shows that more tags wait in that
+  direction. Only **one tag at a time** shows its strip: moving to another
+  tag switches immediately, and leaving all labels/strips hides the strip
+  after 250 ms.
 - **Whole-file tags** are shown in the same top-right corner too, **above**
   the timestamp chips (on photos and videos alike). They have the same
-  look - `Name` / `Name | 2` with `−` / `+` score buttons revealed on
-  mouse-over (the whole row of up to 4 chips lights up at once) - but their
-  name does nothing when clicked (there is no moment to seek to). They are laid
-  out in a small grid: at most `whole_file_tags_per_row` chips in each of at
-  most `whole_file_tags_rows` rows (both default 4); further tags are
-  summarised by a `+N` marker. They never count towards
+  look - `Name` / `Name | 2` with `−` / `+` score buttons and the same
+  **pencil** button revealed on mouse-over; only the hovered tag shows its
+  strip, laid over its label. Their name does nothing when clicked (there is
+  no moment to seek to). They are laid out in a small grid: at most
+  `whole_file_tags_per_row` chips in each of at most `whole_file_tags_rows`
+  rows (both default 4); further tags are summarised by a `+N` marker. They
+  never count towards
   `max_visible_timestamp_tags`, and the Open/Browse score filter dims them
   the same way it dims timestamp chips.
   - `Esc` / the "Close" button — closes the window.

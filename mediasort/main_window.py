@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QStackedWidget, QApplication, QLabel, QPushButton,
     QVBoxLayout, QHBoxLayout, QWidget, QMessageBox,
 )
-from PySide6.QtCore import Qt, QEvent, QUrl
+from PySide6.QtCore import Qt, QEvent, QTimer, QUrl
 from PySide6.QtGui import (
     QCursor, QFontMetrics, QKeyEvent, QMouseEvent, QWheelEvent,
 )
@@ -15,6 +15,7 @@ from PySide6.QtMultimedia import QMediaPlayer
 from .config import Settings
 from .i18n import tr, tr_plural
 from . import styles
+from .tag_hierarchy import is_under as _tag_path_is_under
 from .key_utils import matches_any, matching_trigger
 from .file_scanner import scan_media, kind_for_path
 from .image_viewer import ImageViewer
@@ -28,6 +29,7 @@ from .tag_management_dialog import TagManagementDialog
 from .tag_browse_dialog import TagBrowseDialog
 from .manage_tags_dialog import ManageTagsDialog
 from .db_management_dialog import DbManagementDialog
+from .shortcuts_dialog import ShortcutsDialog
 from .trash_dialog import (
     TrashConfirmDialog, TRASH_CURRENT, TRASH_SELECTED, TRASH_UNSELECTED,
 )
@@ -48,6 +50,15 @@ def _format_ms(ms):
 # setting). The shown window follows the playback position - see
 # _visible_timestamp_tags.
 MAX_VISIBLE_TIMESTAMP_TAGS = 20
+
+# Hover behaviour of the tag overlay. Exactly one row is revealed at a time.
+# A small buffer around each row keeps a tiny slip from losing that row, a
+# move to another row switches immediately, and leaving every row+buffer hides
+# the active row only after HOVER_HIDE_DELAY_MS. The poll timer catches
+# transitions inside the buffer/gaps where no widget Enter/Leave event occurs.
+HOVER_HIDE_DELAY_MS = 250
+HOVER_BUFFER_PX = 6
+HOVER_POLL_MS = 30
 
 
 def _visible_timestamp_tags(tags, current_second, limit=MAX_VISIBLE_TIMESTAMP_TAGS):
@@ -229,20 +240,19 @@ def _pause_video_while_open(f):
     return wrapper
 
 class _HoverScoreRow(QWidget):
-    """One tag chip with its "-"/"+" score buttons, revealed on mouse-over.
+    """One tag row with its "-"/"+" score buttons, shown on mouse-over.
 
-    The buttons are hidden by default - the overlay then shows just the tag
-    name and its score - and appear, much larger, while the pointer is over
-    the row (over the chip itself or over the buttons). The row is
-    right-aligned inside the overlay, so it only grows to the left: the area
-    under the cursor never disappears, which keeps the reveal from
-    flickering. The reveal follows the actual cursor position instead of
-    raw Enter/Leave events, because those also fire when the pointer moves
-    between the row and its child widgets."""
+    The buttons are hidden by default and become visible while this row is
+    the single active row. MainWindow owns that choice - one row at a time,
+    with a small pixel buffer, immediate switching and only one hide timer -
+    and calls ``set_revealed()``. This widget only notifies it when the
+    pointer enters, leaves or moves over the row or any of its children; the
+    row itself keeps no hover timer."""
 
-    def __init__(self, on_resize, parent=None):
+    def __init__(self, on_resize, on_hover=None, parent=None):
         super().__init__(parent)
         self._on_resize = on_resize
+        self._on_hover = on_hover
         self._buttons = []
         self._revealed = False
         layout = QHBoxLayout(self)
@@ -259,11 +269,14 @@ class _HoverScoreRow(QWidget):
         self._buttons.extend((down, up))
         for button in (down, up):
             button.setVisible(False)
-            button.installEventFilter(self)
-        chip.installEventFilter(self)
+        for widget in (down, chip, up):
+            widget.setMouseTracking(True)
+            widget.installEventFilter(self)
 
     def add_widget(self, widget):
         self._layout.addWidget(widget)
+        widget.setMouseTracking(True)
+        widget.installEventFilter(self)
 
     def set_spacing_for_chips(self, spacing):
         """Spacing between the chips of a grid row (default 2 px)."""
@@ -279,21 +292,26 @@ class _HoverScoreRow(QWidget):
         if self._on_resize is not None:
             self._on_resize()
 
+    def _notify_hover(self):
+        if self._on_hover is not None:
+            self._on_hover()
+
     def eventFilter(self, obj, event):
         if event.type() in (QEvent.Enter, QEvent.Leave, QEvent.MouseMove):
-            self._update_from_cursor()
+            self._notify_hover()
         return False
 
     def enterEvent(self, event):
-        self._update_from_cursor()
+        self._notify_hover()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        self._update_from_cursor()
+        self._notify_hover()
         super().leaveEvent(event)
 
-    def _update_from_cursor(self):
-        self.set_revealed(self.rect().contains(self.mapFromGlobal(QCursor.pos())))
+    def mouseMoveEvent(self, event):
+        self._notify_hover()
+        super().mouseMoveEvent(event)
 
 
 class MainWindow(QMainWindow):
@@ -363,6 +381,19 @@ class MainWindow(QMainWindow):
         self.timestamp_tags_layout.setSpacing(3)
         self.timestamp_tags_layout.setAlignment(Qt.AlignRight | Qt.AlignTop)
         self._timestamp_tag_buttons = []
+        # Hover state of the tag overlay: one active row, a short delay only
+        # when the pointer leaves every row+buffer, and a small poll so
+        # buffer/gap transitions without widget events are noticed too.
+        self._hover_rows = []
+        self._active_hover_row = None
+        self._updating_overlay_hover = False
+        self._hover_hide_timer = QTimer(self)
+        self._hover_hide_timer.setSingleShot(True)
+        self._hover_hide_timer.setInterval(HOVER_HIDE_DELAY_MS)
+        self._hover_hide_timer.timeout.connect(self._hide_overlay_hover)
+        self._hover_poll_timer = QTimer(self)
+        self._hover_poll_timer.setInterval(HOVER_POLL_MS)
+        self._hover_poll_timer.timeout.connect(self._update_overlay_hover)
         # Full sorted list of this video's (name, ts) timestamp tags,
         # independent of the currently visible window (which follows the
         # playback position - see _refresh_timestamp_tags_window).
@@ -387,6 +418,9 @@ class MainWindow(QMainWindow):
         # by the next/previous-timestamp navigation (E/Q). None = no
         # filter (all timestamp tags are shown).
         self.timestamp_tag_filter = None
+        # {file_path: seconds} from the last Open/Browse confirmation: the
+        # video at that path opens at its first timestamp-tagged moment.
+        self._browse_tag_timestamps = {}
         # Optional minimum tag score set by the Browse dialog's "Filter by
         # tag score" option (None = no score filter): timestamp tags below
         # it are dimmed over the video and skipped by the next/previous
@@ -441,6 +475,8 @@ class MainWindow(QMainWindow):
         self._active_dialog = None
         # The standalone "Manage All Tags" window (F9), or None when closed.
         self._manage_tags_window = None
+        # The modal keyboard-shortcuts reference window (F1), or None.
+        self._shortcuts_dialog = None
 
         app = QApplication.instance()
         app.installEventFilter(self)
@@ -510,6 +546,7 @@ class MainWindow(QMainWindow):
         self.timestamp_tag_filter = None
         self.timestamp_tag_min_score = None
         self._tag_mode_scores = {}
+        self._browse_tag_timestamps = {}
         self.video_viewer.stop()
         if self.media_items:
             self._show_current()
@@ -517,7 +554,8 @@ class MainWindow(QMainWindow):
             self._show_message(tr("main_window.no_media_in_folder"))
 
     def browse_custom(self, media_items, folder_for_context=None,
-                      timestamp_tag_filter=None, min_tag_score=None):
+                      timestamp_tag_filter=None, min_tag_score=None,
+                      tag_timestamps=None):
         """Show a custom, precomputed list of (path, kind) files - used by
         the Browse dialog's folder/tag/type combination, which may span
         multiple folders (or none at all, if filtering by tag only).
@@ -533,7 +571,12 @@ class MainWindow(QMainWindow):
         ``min_tag_score`` optionally receives the value of the Browse
         dialog's "Filter by tag score" option: tags scored below it are
         dimmed over videos and skipped by the next/previous navigation,
-        and tag-browse instances below it are skipped as well."""
+        and tag-browse instances below it are skipped as well.
+
+        ``tag_timestamps`` optionally maps a file path to the second its
+        video should start at (the first timestamp of the selected tags on
+        that file) - opening a set by tag lands on the tagged moment
+        instead of 0:00."""
         if folder_for_context:
             self.folder = str(Path(folder_for_context).resolve())
         self.media_items = list(media_items)
@@ -548,6 +591,7 @@ class MainWindow(QMainWindow):
         self.timestamp_tag_min_score = (
             int(min_tag_score) if min_tag_score is not None else None
         )
+        self._browse_tag_timestamps = dict(tag_timestamps or {})
         self.video_viewer.stop()
         if self.media_items:
             self._show_current()
@@ -706,10 +750,14 @@ class MainWindow(QMainWindow):
         browsed, drop it from the timestamp-tag filter and refresh the
         overlays - without disturbing the file currently displayed."""
         if self.timestamp_tag_filter:
-            self.timestamp_tag_filter.discard(tag_name)
-            if not self.timestamp_tag_filter:
-                self.timestamp_tag_filter = None
-        if self.tag_mode_active and self.tag_mode_name == tag_name:
+            remaining = {
+                selected
+                for selected in self.timestamp_tag_filter
+                if not _tag_path_is_under(selected, tag_name)
+            }
+            self.timestamp_tag_filter = remaining or None
+        if (self.tag_mode_active and self.tag_mode_name
+                and _tag_path_is_under(self.tag_mode_name, tag_name)):
             target = self.current_path()
             self.tag_mode_active = False
             self.tag_mode_name = None
@@ -768,7 +816,12 @@ class MainWindow(QMainWindow):
             # shown in the same overlay.
             self._update_timestamp_tags()
         else:
-            self.video_viewer.load(path, autoplay=self._video_play_intent)
+            start = self._browse_tag_timestamps.get(path)
+            self.video_viewer.load(
+                path,
+                seek_ms=int(start) * 1000 if start is not None else None,
+                autoplay=self._video_play_intent,
+            )
             self.stack.setCurrentWidget(self.video_viewer)
             self.time_label.show()
             self._update_timestamp_tags()
@@ -929,6 +982,10 @@ class MainWindow(QMainWindow):
         chips and markers) without touching the cached tag lists (so the
         overlay can be rebuilt)."""
         self._timestamp_tag_buttons = []
+        self._hover_hide_timer.stop()
+        self._hover_poll_timer.stop()
+        self._active_hover_row = None
+        self._hover_rows = []
         self._visible_keys = []
         self._whole_file_keys = []
         while self.timestamp_tags_layout.count():
@@ -986,12 +1043,22 @@ class MainWindow(QMainWindow):
         timestamp_tags = all_timestamp_tags
         if self.timestamp_tag_filter:
             timestamp_tags = [
-                t for t in all_timestamp_tags if t[0] in self.timestamp_tag_filter
+                t for t in all_timestamp_tags if self._tag_filter_matches(t[0])
             ]
         self._all_timestamp_tags = list(timestamp_tags)
         self._recompute_skip_ranges()
         self._refresh_timestamp_tags_window(force=True)
         self._position_overlays()
+
+    def _tag_filter_matches(self, name):
+        """Whether a tag name passes the Browse dialog's timestamp-tag name
+        filter: a selected tag also covers its branching sub-tags."""
+        if not self.timestamp_tag_filter:
+            return True
+        return any(
+            _tag_path_is_under(name, selected)
+            for selected in self.timestamp_tag_filter
+        )
 
     # -- tag scores -------------------------------------------------------
     def _tag_score(self, name, timestamp_sec):
@@ -1140,6 +1207,13 @@ class MainWindow(QMainWindow):
 
         self.timestamp_tags_widget.adjustSize()
         self.timestamp_tags_widget.show()
+        # The overlay's width changed (e.g. after a score click rewrote the
+        # chips): keep its right edge anchored to the top-right corner before
+        # evaluating hover, otherwise stationary rows shift left.
+        self._position_overlays()
+        # The pointer may already be over a tag: re-evaluate now that the new
+        # rows have their geometry.
+        QTimer.singleShot(0, self._update_overlay_hover)
 
     def _add_more_marker(self, visible):
         """Add the "..." row that means "more timestamp tags are hidden on
@@ -1256,10 +1330,113 @@ class MainWindow(QMainWindow):
         """A right-aligned row whose score buttons show on mouse-over."""
         row = _HoverScoreRow(
             on_resize=self._resize_tag_overlay,
+            on_hover=self._update_overlay_hover,
             parent=self.timestamp_tags_widget,
         )
-        row.setMouseTracking(True)
+        self._hover_rows.append(row)
         return row
+
+    def _overlay_hover_target(self):
+        """The one row under the pointer, or within the pixel buffer.
+
+        When buffered hit areas of two rows overlap, the nearer row wins
+        (the currently active row wins an exact tie). This makes moving down
+        the list switch rows immediately instead of leaving several open.
+        """
+        position = QCursor.pos()
+        target = None
+        best_key = None
+        for index, row in enumerate(self._hover_rows):
+            if not row.isVisible():
+                continue
+            rect = row.rect().translated(row.mapToGlobal(row.rect().topLeft()))
+            dx = max(rect.left() - position.x(), 0,
+                     position.x() - rect.right())
+            dy = max(rect.top() - position.y(), 0,
+                     position.y() - rect.bottom())
+            if dx > HOVER_BUFFER_PX or dy > HOVER_BUFFER_PX:
+                continue
+            key = (
+                dx * dx + dy * dy,
+                0 if row is self._active_hover_row else 1,
+                index,
+            )
+            if best_key is None or key < best_key:
+                best_key = key
+                target = row
+        return target
+
+    def _set_active_hover_row(self, row):
+        """Exactly one row may be revealed at a time."""
+        if row is self._active_hover_row:
+            return
+        old = self._active_hover_row
+        self._active_hover_row = row
+        if old is not None:
+            old.set_revealed(False)
+        if row is not None:
+            row.set_revealed(True)
+
+    def _clear_overlay_hover(self):
+        self._hover_hide_timer.stop()
+        self._hover_poll_timer.stop()
+        self._set_active_hover_row(None)
+
+    def _update_overlay_hover(self):
+        """Recompute the single active row from the real cursor position."""
+        if self._updating_overlay_hover:
+            return
+        self._updating_overlay_hover = True
+        try:
+            if (self._dialog_open
+                    or QApplication.activeModalWidget() is not None
+                    or self.timestamp_tags_widget.isHidden()
+                    or not self._hover_rows):
+                self._clear_overlay_hover()
+                return
+            target = self._overlay_hover_target()
+            if target is not None:
+                self._hover_hide_timer.stop()
+                self._set_active_hover_row(target)
+                if not self._hover_poll_timer.isActive():
+                    self._hover_poll_timer.start()
+            elif self._active_hover_row is not None:
+                if not self._hover_poll_timer.isActive():
+                    self._hover_poll_timer.start()
+                if not self._hover_hide_timer.isActive():
+                    self._hover_hide_timer.start()
+            else:
+                self._hover_hide_timer.stop()
+                if self._hover_poll_timer.isActive():
+                    self._hover_poll_timer.stop()
+        finally:
+            self._updating_overlay_hover = False
+
+    def _hide_overlay_hover(self):
+        """250 ms passed outside every row+buffer: hide the active row."""
+        if self._updating_overlay_hover:
+            return
+        self._updating_overlay_hover = True
+        try:
+            if (self._dialog_open
+                    or QApplication.activeModalWidget() is not None
+                    or self.timestamp_tags_widget.isHidden()
+                    or not self._hover_rows):
+                self._clear_overlay_hover()
+                return
+            # Re-check once: the pointer may have returned just before the
+            # timeout raced with an event.
+            target = self._overlay_hover_target()
+            if target is not None:
+                self._hover_hide_timer.stop()
+                self._set_active_hover_row(target)
+                if not self._hover_poll_timer.isActive():
+                    self._hover_poll_timer.start()
+                return
+            self._set_active_hover_row(None)
+            self._hover_poll_timer.stop()
+        finally:
+            self._updating_overlay_hover = False
 
     def _resize_tag_overlay(self):
         """Keep the right-aligned overlay fitting its rows after a row grew or
@@ -1372,7 +1549,7 @@ class MainWindow(QMainWindow):
             if ts is not None
         ]
         if self.timestamp_tag_filter:
-            scored = [t for t in scored if t[0] in self.timestamp_tag_filter]
+            scored = [t for t in scored if self._tag_filter_matches(t[0])]
         timestamps = sorted({
             ts for name, ts, score in scored
             if self.timestamp_tag_min_score is None
@@ -1690,6 +1867,22 @@ class MainWindow(QMainWindow):
             self.video_viewer.set_ctrl_pressed(True)
             return False
 
+        nav_keys = self.settings.get("navigation_keys", default={})
+        # The shortcut reference is the one global action: it also opens
+        # while another dialog owns the keyboard, so the whole app can be
+        # inspected from there.
+        if matches_any(event, nav_keys.get("show_shortcuts", ["F1"])):
+            self._toggle_shortcuts_window()
+            return True
+
+        # While the reference is open, the dialog handles its own keys
+        # (Esc/Enter). This must come before the special Escape routing for
+        # the standalone Manage All Tags window: Esc must close the help,
+        # not the window underneath it.
+        if (self._shortcuts_dialog is not None
+                and self._shortcuts_dialog.isVisible()):
+            return False
+
         if self._dialog_open:
             # The open dialog owns the input. The standalone Manage All Tags
             # window is non-modal and may not be the active window on every
@@ -1703,7 +1896,6 @@ class MainWindow(QMainWindow):
             return False  # let the open dialog handle its own bindings
 
         kind = self.current_kind()
-        nav_keys = self.settings.get("navigation_keys", default={})
         video_keys = self.settings.get("video_keys", default={})
         quick_tags = self.settings.get("quick_tags", default={})
 
@@ -2043,6 +2235,7 @@ class MainWindow(QMainWindow):
                 folder_for_context=dialog.result_folder,
                 timestamp_tag_filter=dialog.result_filter_tags,
                 min_tag_score=dialog.result_min_tag_score,
+                tag_timestamps=dialog.result_tag_timestamps,
             )
 
 
@@ -2111,7 +2304,9 @@ class MainWindow(QMainWindow):
         if is_video:
             if was_playing and not playback_touched and self.current_kind() == "video":
                 self.video_viewer.toggle_pause()
-            self._update_timestamp_tags()
+        # Photos show their whole-file tags in the same overlay, so refresh
+        # it for them too after the window closes.
+        self._update_timestamp_tags()
         dialog.deleteLater()
 
     # -- standalone "Manage All Tags" window (F9) -------------------------
@@ -2190,6 +2385,46 @@ class MainWindow(QMainWindow):
         dialog.exec()
         self._dialog_open = False
         self._active_dialog = None
+
+    # ------------------------------------------------------------------
+    # Keyboard-shortcuts reference (F1)
+    # ------------------------------------------------------------------
+    def _toggle_shortcuts_window(self):
+        """F1: show the shortcut reference, or raise it if already open."""
+        dialog = self._shortcuts_dialog
+        if dialog is not None and dialog.isVisible():
+            dialog.raise_()
+            dialog.activateWindow()
+            return
+        self._open_shortcuts_window()
+
+    @_pause_video_while_open
+    def _open_shortcuts_window(self):
+        """Open the reference of all effective shortcuts and settings path."""
+        dialog = self._shortcuts_dialog
+        if dialog is not None and dialog.isVisible():
+            dialog.raise_()
+            dialog.activateWindow()
+            return
+        # F1 works from dialogs too: put the reference above the active
+        # modal dialog (or the active window, e.g. Manage All Tags), not
+        # behind it.
+        parent = QApplication.activeModalWidget()
+        if not isinstance(parent, QWidget):
+            parent = QApplication.activeWindow()
+        if not isinstance(parent, QWidget):
+            parent = self
+
+        dialog = ShortcutsDialog(self.settings, parent=parent)
+        self._shortcuts_dialog = dialog
+        was_dialog_open = self._dialog_open
+        self._dialog_open = True
+        try:
+            dialog.exec()
+        finally:
+            self._dialog_open = was_dialog_open
+            self._shortcuts_dialog = None
+            dialog.deleteLater()
 
     def closeEvent(self, event):
         app = QApplication.instance()

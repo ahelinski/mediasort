@@ -43,7 +43,9 @@ DEFAULT_SETTINGS = {
         "show_manage_tags_dialog": ["T"],
         "show_manage_all_tags_dialog": ["F9"],
         "show_browse_tag_dialog": ["Alt+T"],
-        "show_db_management_dialog": ["F10"]
+        "show_db_management_dialog": ["F10"],
+        # Keyboard-shortcut reference window (F1).
+        "show_shortcuts": ["F1"]
     },
     # Keys active only while a VIDEO is being displayed - see the priority
     # rule above. Seeking has three steps, each with its own key binding

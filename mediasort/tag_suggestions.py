@@ -1,8 +1,10 @@
 """Inline tag suggestions for the tagging dialogs.
 
-While the user types in a tag edit field, after the second character a
-small popup appears listing existing tags whose name starts with what was
-typed (case-insensitive). The suggestions can be walked with the Up/Down
+While the user types in a tag edit field, a small popup appears listing
+the next level of existing branching tags (``root.sub`` paths): with a dot
+in the field only the level after the chosen path is offered, and after
+the second character of a new root the root names are offered
+(case-insensitive). The suggestions can be walked with the Up/Down
 arrow keys: the FIRST Down press fills the field with the first suggested
 tag, further presses move through the rest (wrapping around at the ends).
 Enter confirms whatever the field currently holds (the dialog's own
@@ -15,6 +17,8 @@ field after an assignment, etc.) never trigger suggestions.
 """
 from PySide6.QtCore import Qt, QEvent, QPoint, QObject
 from PySide6.QtWidgets import QListWidget, QListWidgetItem
+
+from . import tag_hierarchy
 
 
 class TagSuggestionBox(QObject):
@@ -37,7 +41,8 @@ class TagSuggestionBox(QObject):
         self._parent = parent
         self._edit = line_edit
         self._tag_names = tag_names
-        self._items = []       # currently suggested tag names
+        self._items = []       # full replacement texts for the suggestions
+        self._displays = []    # next-level labels shown in the popup
         self._index = -1       # walked position inside _items (-1 = none)
         self._applying = False  # True while a suggestion fills the field
 
@@ -56,16 +61,18 @@ class TagSuggestionBox(QObject):
     # ------------------------------------------------------------------
     def _on_text_edited(self, text):
         prefix = text.strip()
-        if len(prefix) < self.MIN_CHARS:
+        has_path = "." in prefix
+        if not prefix or (not has_path and len(prefix) < self.MIN_CHARS):
             self.hide()
             return
-        lower = prefix.lower()
-        names = [name for name in self._tag_names()
-                 if name.lower().startswith(lower)]
-        if not names:
+        # Only the NEXT level is suggested: the text before the last dot is
+        # the chosen path, the rest is the beginning of the next segment.
+        pairs = tag_hierarchy.suggest(prefix, self._tag_names())
+        if not pairs:
             self.hide()
             return
-        self._items = names
+        self._items = [full for _display, full in pairs]
+        self._displays = [display for display, _full in pairs]
         self._index = -1  # nothing chosen until the first Down press
         self._populate()
         self._reposition()
@@ -75,9 +82,9 @@ class TagSuggestionBox(QObject):
     def _populate(self):
         self._popup.blockSignals(True)
         self._popup.clear()
-        for name in self._items:
-            item = QListWidgetItem(name)
-            item.setData(Qt.UserRole, name)
+        for display, full in zip(self._displays, self._items):
+            item = QListWidgetItem(display)
+            item.setData(Qt.UserRole, full)
             self._popup.addItem(item)
         self._popup.setCurrentRow(-1)
         self._popup.blockSignals(False)
@@ -131,8 +138,11 @@ class TagSuggestionBox(QObject):
         self.hide()
 
     def hide(self):
-        """Hide the popup and forget any walked position."""
+        """Hide the popup and forget any walked position / suggestions."""
         self._index = -1
+        self._items = []
+        self._displays = []
+        self._popup.clear()
         self._popup.hide()
 
     # ------------------------------------------------------------------

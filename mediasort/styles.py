@@ -200,6 +200,25 @@ INFO = f"color: {COLOR_TEXT_MUTED}; font-style: italic;"
 # Small muted hint text shown at the bottom of dialogs.
 HINT = f"color: {COLOR_TEXT_MUTED}; font-size: {FONT_SIZE_HINT}px;"
 
+# Keyboard-shortcuts reference window (F1).
+SHORTCUTS_HEADING = (
+    f"color: {COLOR_TEXT}; font-size: 16px; font-weight: bold;"
+)
+SHORTCUTS_SECTION = (
+    f"color: {COLOR_HOVER}; font-size: 14px; font-weight: bold; "
+    "padding-top: 6px;"
+)
+SHORTCUTS_COLUMN_HEADER = (
+    f"color: {COLOR_TEXT_MUTED}; font-size: {FONT_SIZE_SMALL}px; "
+    "font-weight: bold;"
+)
+SHORTCUTS_KEYS = f"color: {COLOR_TEXT}; font-weight: bold;"
+SHORTCUTS_SCROLL = " ".join([
+    f"QScrollArea {{ background-color: {COLOR_BG}; "
+    f"border: 1px solid {COLOR_BORDER}; border-radius: 3px; }}",
+    f"QWidget#shortcutsContent {{ background-color: {COLOR_BG}; }}",
+])
+
 # Overlay label in the top corners of the main window (file info, time).
 INFO_LABEL = (
     f"color: {COLOR_TEXT}; background-color: {COLOR_BG_TRANSLUCENT}; "

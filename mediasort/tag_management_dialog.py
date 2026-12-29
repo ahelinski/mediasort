@@ -18,9 +18,10 @@ it after closing.
 """
 from pathlib import Path
 
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QListWidget, QListWidgetItem,
-    QLineEdit, QPushButton, QLabel, QWidget, QMessageBox
+    QLineEdit, QPushButton, QLabel, QWidget, QMessageBox, QSizePolicy
 )
 from PySide6.QtCore import Qt, QEvent, QSize
 from PySide6.QtGui import QKeyEvent
@@ -126,7 +127,6 @@ class TagManagementDialog(QDialog):
         self._last_second = None
 
         self.setWindowTitle(tr("tag_manage.title"))
-        self.resize(640, 520)
         self.setStyleSheet(styles.DIALOG)
 
         # Shortcut labels for the UI texts - all actions here (Enter /
@@ -138,6 +138,7 @@ class TagManagementDialog(QDialog):
         }
 
         self._build_ui()
+        self._apply_size()
         # Tag autocomplete: existing tags starting with the typed text are
         # suggested after the 2nd character (see tag_suggestions.py).
         self._suggestions = TagSuggestionBox(
@@ -155,6 +156,60 @@ class TagManagementDialog(QDialog):
     # ------------------------------------------------------------------
     # Helpers around the main window (this dialog's parent)
     # ------------------------------------------------------------------
+    def _apply_size(self):
+        """Size the window: 15% taller and a 25% wider right column than the
+        original 640x520 layout, but never more than 80% of the available
+        screen in either direction."""
+        screen = self.screen()
+        if screen is None:
+            parent = self.parent()
+            screen = parent.screen() if isinstance(parent, QWidget) else None
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        width, height = 717, 598      # 640 + 25% of a 306 px column; 520 * 1.15
+        if screen is not None:
+            available = screen.availableGeometry()
+            width = min(width, int(available.width() * 0.8))
+            height = min(height, int(available.height() * 0.8))
+        # If even the target would go below the layout minimum, switch to the
+        # compact chrome (short button labels without shortcut hints, no hint
+        # line) so the 80% screen limit can still be respected. Rows shrink
+        # their labels instead of pushing the action icons out.
+        minimum = self.minimumSizeHint()
+        if width < minimum.width() or height < minimum.height():
+            self._set_compact_ui(True)
+        # Physical layout minimum is the last resort on extremely tiny
+        # screens: controls and icons must never be cut off.
+        width = max(width, self.minimumSizeHint().width())
+        height = max(height, self.minimumSizeHint().height())
+        self.resize(width, height)
+
+    def _set_compact_ui(self, compact):
+        """Shrink only the window chrome - used when the 80% screen cap is
+        smaller than the normal layout. The row action icons are unaffected
+        (the row labels are the ones that shrink)."""
+        if getattr(self, "_compact_ui", False) == compact:
+            return
+        self._compact_ui = compact
+        for button, full_text in self._full_button_texts.items():
+            if compact:
+                text = full_text
+                cut = text.rfind(" (")
+                if cut > 0 and text.endswith(")"):
+                    text = text[:cut]
+                button.setText(text)
+                button.setToolTip(full_text)
+            else:
+                button.setText(full_text)
+                button.setToolTip("")
+        self.hint_label.setVisible(not compact)
+        # Force the layout to recompute its minimum right away, so the size
+        # calculation below already sees the compact minimum.
+        layout = self.layout()
+        if layout is not None:
+            layout.invalidate()
+            layout.activate()
+
     def _player(self):
         parent = self.parent()
         viewer = getattr(parent, "video_viewer", None)
@@ -194,13 +249,16 @@ class TagManagementDialog(QDialog):
         self.recent_list.currentItemChanged.connect(self._on_recent_selected)
         self.recent_list.installEventFilter(self)
         left_col.addWidget(self.recent_list)
-        lists_row.addLayout(left_col)
+        # The right column (the file's tags, with the action icons) is 25%
+        # wider than the left one - 4:5 shares.
+        lists_row.addLayout(left_col, 4)
 
         right_col = QVBoxLayout()
         right_col.addWidget(QLabel(tr("tag_manage.file_tags_label"), self))
         self.file_tags_list = QListWidget(self)
+        self.file_tags_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         right_col.addWidget(self.file_tags_list)
-        lists_row.addLayout(right_col)
+        lists_row.addLayout(right_col, 5)
 
         layout.addLayout(lists_row)
 
@@ -238,6 +296,17 @@ class TagManagementDialog(QDialog):
         self.hint_label.setStyleSheet(styles.HINT)
         self.hint_label.setWordWrap(True)
         layout.addWidget(self.hint_label)
+
+        # Full button texts are kept so the compact screen variant can strip
+        # the shortcut suffix and show it as a tooltip instead.
+        self._full_button_texts = {
+            button: button.text()
+            for button in (
+                self.tag_file_btn, self.tag_timestamp_btn,
+                self.play_btn, self.close_btn,
+            )
+        }
+        self._compact_ui = False
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -299,8 +368,13 @@ class TagManagementDialog(QDialog):
 
             label = QLabel(text, row_widget)
             label.setStyleSheet(styles.FILE_TAG_ROW)
-            row_layout.addWidget(label)
-            row_layout.addStretch(1)
+            label.setToolTip(text)
+            # The label takes the remaining width and may shrink (very long
+            # names are cut) so the fixed-size action icons never get pushed
+            # out, not even when the list's scrollbar appears.
+            label.setMinimumWidth(0)
+            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            row_layout.addWidget(label, 1)
 
             # Score: one press of "-" or "+" changes it by one.
             down_btn = self._score_button("\u2212", tr("tag_manage.score_down_tooltip"), row_widget)
@@ -343,7 +417,10 @@ class TagManagementDialog(QDialog):
             row_layout.addWidget(delete_btn)
 
             item = QListWidgetItem()
-            item.setSizeHint(row_widget.sizeHint())
+            # Only the height comes from the row: the width is the viewport's,
+            # so a long label never produces a horizontal scrollbar and the
+            # action icons stay on screen.
+            item.setSizeHint(QSize(0, row_widget.sizeHint().height()))
             self.file_tags_list.addItem(item)
             self.file_tags_list.setItemWidget(item, row_widget)
             self._file_tag_rows.append((name, ts, label))
@@ -367,8 +444,13 @@ class TagManagementDialog(QDialog):
             return
         self.changed = True
         self._reload_file_tags()
-        # Keep the timestamp chips over the video in sync (this window is
-        # modal, so they become visible again right after it is closed).
+        self._refresh_main_overlay()
+
+    def _refresh_main_overlay(self):
+        """Keep the tag overlay over the media in sync while this window is
+        open: edits, new entries, removals and score changes all have to be
+        reflected there immediately (the window is modal, but the overlay is
+        still visible around it)."""
         parent = self.parent()
         if hasattr(parent, "_update_timestamp_tags"):
             parent._update_timestamp_tags()
@@ -424,6 +506,7 @@ class TagManagementDialog(QDialog):
         self.tags_db.remove_tag(name, self.current_file, timestamp_sec=timestamp_sec)
         self.changed = True
         self._reload_file_tags()
+        self._refresh_main_overlay()
 
     def _edit_tag(self, name, timestamp_sec):
         """Edit one entry: change its tag name and, for a timestamp entry,
@@ -440,11 +523,14 @@ class TagManagementDialog(QDialog):
             return
         if new_name is None or (new_name, new_timestamp) == (name, timestamp_sec):
             return
-        self.tags_db.remove_tag(name, self.current_file, timestamp_sec=timestamp_sec)
-        self.tags_db.assign_tag(new_name, self.current_file, timestamp_sec=new_timestamp)
+        # Move the entry itself (not remove + re-add) so its score follows
+        # the new name / time; on a collision the higher score is kept.
+        self.tags_db.move_entry(name, self.current_file, timestamp_sec,
+                                new_name, new_timestamp)
         self.changed = True
         self._reload_recent_tags()
         self._reload_file_tags()
+        self._refresh_main_overlay()
 
     # ------------------------------------------------------------------
     # Playback
@@ -486,6 +572,7 @@ class TagManagementDialog(QDialog):
         self.changed = True
         self._reload_recent_tags()
         self._reload_file_tags()
+        self._refresh_main_overlay()
         # Clear the field and keep focus in it, so the next tag can be
         # typed right away (the dialog stays open for repeated tagging).
         self.tag_edit.clear()
@@ -503,6 +590,7 @@ class TagManagementDialog(QDialog):
         self.changed = True
         self._reload_recent_tags()
         self._reload_file_tags()
+        self._refresh_main_overlay()
         self.tag_edit.clear()
         self.tag_edit.setFocus()
 

@@ -49,6 +49,7 @@ from .file_scanner import scan_media, scan_media_recursive, kind_for_path
 from .folder_list import FolderListController
 from .i18n import tr, tr_plural
 from . import styles
+from .tag_suggestions import TagSuggestionBox
 
 # Session-scoped state of the browse dialog: preserved between opens
 # within one app run, discarded when the app exits (never written to
@@ -65,6 +66,7 @@ def _default_session_state(current_folder):
         "folder_path": "",
         "include_subfolders": False,
         "tags": [],            # selected tag names (one or more allowed)
+        "tag_filter": "",      # text filtering the tag list (selection survives)
         "tag_combine": "or",   # how multiple tags combine: "or" | "and"
         "type_filter": "both",
         "sort_by": "name",               # "name" | "size" | "score"
@@ -90,6 +92,9 @@ class BrowseDialog(QDialog):
         # Minimum tag score for the video overlay/navigation (set when
         # "Filter by tag score" is checked), or None.
         self.result_min_tag_score = None
+        # {file_path: first timestamp (seconds) of the selected tags on that
+        # file} - the moment each video starts at when the results are opened.
+        self.result_tag_timestamps = {}
 
         # Restore the previous state from this app run, if any.
         self._session = _default_session_state(self.current_folder)
@@ -154,11 +159,15 @@ class BrowseDialog(QDialog):
             auto_select=self.browse_folder_cb.isChecked(),
         )
         self._reload_tag_list()
+        self.tag_filter_edit.blockSignals(True)
+        self.tag_filter_edit.setText(self._session.get("tag_filter", ""))
+        self.tag_filter_edit.blockSignals(False)
         for name in self._session.get("tags") or []:
             for row in range(self.tag_list.count()):
                 if self.tag_list.item(row).data(Qt.UserRole) == name:
                     self.tag_list.item(row).setSelected(True)
                     break
+        self._apply_tag_filter()
         self._set_tag_combine(self._session.get("tag_combine", "or"))
         self._restore_sort(self._session.get("sort_by", "name"))
         self.location_edit.setText(restored_folder)
@@ -277,11 +286,25 @@ class BrowseDialog(QDialog):
         # matching the folder and type panels.
         self.tag_group = QGroupBox(tr("browse_dialog.tag_group"), self)
         tag_layout = QVBoxLayout(self.tag_group)
+        # Filter text: hides the tags whose path does not contain it.  A
+        # hidden tag keeps its selection, so picked tags survive filtering.
+        self.tag_filter_edit = QLineEdit(self.tag_group)
+        self.tag_filter_edit.setPlaceholderText(tr("browse_dialog.tag_filter_placeholder"))
+        self.tag_filter_edit.setToolTip(tr("browse_dialog.tag_filter_tooltip"))
+        self.tag_filter_edit.installEventFilter(self)
+        self.tag_filter_edit.textChanged.connect(lambda _text: self._apply_tag_filter())
+        tag_layout.addWidget(self.tag_filter_edit)
+        self._tag_suggestions = TagSuggestionBox(
+            self, self.tag_filter_edit, lambda: self.tags_db.tag_paths()
+        )
         self.tag_list = QListWidget(self.tag_group)
-        # One or more tags can be selected (Ctrl/Shift+click, drag).
+        # One or more tags can be selected: a plain click toggles the tag
+        # (see the event filter), Ctrl/Shift keeps the extended behaviour.
         self.tag_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tag_list.itemSelectionChanged.connect(self._update_match_count)
         self.tag_list.installEventFilter(self)
+        # Mouse presses land on the viewport, not on the list widget itself.
+        self.tag_list.viewport().installEventFilter(self)
         tag_layout.addWidget(self.tag_list)
         col.addWidget(self.tag_group, 1)
 
@@ -449,8 +472,8 @@ class BrowseDialog(QDialog):
 
     def _apply_tag_enabled(self):
         enabled = self.browse_tag_cb.isChecked()
-        for w in (self.tag_group, self.tag_list, self.combine_label,
-                  self.combine_or_rb, self.combine_and_rb,
+        for w in (self.tag_group, self.tag_list, self.tag_filter_edit,
+                  self.combine_label, self.combine_or_rb, self.combine_and_rb,
                   self.clear_tag_btn):
             w.setEnabled(enabled)
         self.filter_score_cb.setEnabled(True)
@@ -468,11 +491,24 @@ class BrowseDialog(QDialog):
     def _reload_tag_list(self):
         self.tag_list.blockSignals(True)
         self.tag_list.clear()
-        for name in self.tags_db.all_tags():
+        # Stored tags plus their intermediate ("virtual") ancestors: a parent
+        # can be picked to match its whole subtree.
+        for name in self.tags_db.tag_paths():
             item = QListWidgetItem(name)
             item.setData(Qt.UserRole, name)
             self.tag_list.addItem(item)
         self.tag_list.blockSignals(False)
+        self._apply_tag_filter()
+
+    def _apply_tag_filter(self):
+        """Hide the tags whose path does not contain the filter text
+        (case-insensitive).  A hidden tag keeps its selection, so a picked
+        tag stays active after it was filtered out."""
+        needle = self.tag_filter_edit.text().strip().casefold()
+        for row in range(self.tag_list.count()):
+            item = self.tag_list.item(row)
+            name = str(item.data(Qt.UserRole) or item.text()).casefold()
+            item.setHidden(bool(needle) and needle not in name)
 
     # ------------------------------------------------------------------
     # Combined folder + tag + type filtering
@@ -692,8 +728,36 @@ class BrowseDialog(QDialog):
         self.result_min_tag_score = (
             self.filter_score_spin.value() if self.filter_score_cb.isChecked() else None
         )
+        # Opening by tag: each video starts at the first moment the selected
+        # tags (their whole subtrees) tag on that file.
+        tags = self._selected_tags() if self.browse_tag_cb.isChecked() else None
+        self.result_tag_timestamps = self._tag_timestamps(tags, items)
         self.confirmed = True
         self.accept()
+
+    def _tag_timestamps(self, tags, items):
+        """{file_path: first timestamp (seconds)} of the selected tags on the
+        result files, or an empty dict when nothing is timestamp-tagged.
+
+        Only entries at or above the score filter threshold count while that
+        filter is on - the same entries the snapshot shows."""
+        if not tags:
+            return {}
+        paths = {item[0] for item in items}
+        minimum = (
+            self.filter_score_spin.value()
+            if self.filter_score_cb.isChecked() else None
+        )
+        first = {}
+        for name in tags:
+            for path, timestamp_sec, score in self.tags_db.instances_for_tag_scored(name):
+                if timestamp_sec is None or path not in paths:
+                    continue
+                if minimum is not None and score < minimum:
+                    continue
+                if path not in first or timestamp_sec < first[path]:
+                    first[path] = timestamp_sec
+        return first
 
     # ------------------------------------------------------------------
     # Session state: remembered between opens, reset when app restarts.
@@ -711,6 +775,7 @@ class BrowseDialog(QDialog):
             "folder_path": self.location_edit.text().strip(),
             "include_subfolders": self.include_subfolders_cb.isChecked(),
             "tags": self._selected_tags(),
+            "tag_filter": self.tag_filter_edit.text(),
             "tag_combine": self._tag_combine(),
             "type_filter": self._media_type_filter(),
             "sort_by": self._sort_by(),
@@ -727,7 +792,26 @@ class BrowseDialog(QDialog):
             if self._handle_key(event, obj):
                 return True
         elif event.type() == QEvent.MouseButtonPress and isinstance(event, QMouseEvent):
+            if (obj is self.tag_list.viewport()
+                    and event.button() == Qt.LeftButton
+                    and not (event.modifiers() & Qt.ShiftModifier)):
+                item = self.tag_list.itemAt(event.position().toPoint())
+                if item is not None:
+                    # A plain click toggles the tag; Shift+click keeps the
+                    # range selection from QListWidget.
+                    item.setSelected(not item.isSelected())
+                    return True
             if self._handle_key(event, obj):
+                return True
+        elif event.type() == QEvent.MouseButtonDblClick and isinstance(event, QMouseEvent):
+            if obj is self.tag_list.viewport() and event.button() == Qt.LeftButton:
+                return True  # the second press of a double click must not reset it
+        elif event.type() == QEvent.MouseMove and isinstance(event, QMouseEvent):
+            if (obj is self.tag_list.viewport()
+                    and (event.buttons() & Qt.LeftButton)):
+                # A tiny movement while clicking a tag must not turn the click
+                # into a drag-selection of everything in between - the tags
+                # are toggled by the press, never range-selected by dragging.
                 return True
         return super().eventFilter(obj, event)
 
@@ -742,7 +826,7 @@ class BrowseDialog(QDialog):
         # While the location edit has focus, let QLineEdit process text
         # input normally.  Enter confirms using the field's current value;
         # Escape cancels the whole dialog.
-        if focused_obj is self.location_edit:
+        if focused_obj in (self.location_edit, self.tag_filter_edit):
             if isinstance(event, QKeyEvent) and event.key() in (Qt.Key_Return, Qt.Key_Enter):
                 self._confirm()
                 return True

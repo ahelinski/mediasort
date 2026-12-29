@@ -13,6 +13,7 @@ from .file_scanner import kind_for_path
 from .i18n import tr
 from . import styles
 from .selection_preview import SelectionPreviewWidget
+from .tag_suggestions import TagSuggestionBox
 from .tags_db import MAX_TAG_LENGTH
 
 
@@ -36,6 +37,9 @@ class TagBrowseDialog(QDialog):
         }
 
         self._build_ui()
+        self._suggestions = TagSuggestionBox(
+            self, self.tag_edit, lambda: self.tags_db.all_tags()
+        )
         self._reload_tag_list()
         self._refresh_tag_preview()
 

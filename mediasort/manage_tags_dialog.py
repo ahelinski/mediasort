@@ -25,6 +25,7 @@ from PySide6.QtCore import Qt, QEvent, QSize, Signal
 from PySide6.QtGui import QKeyEvent
 
 from .i18n import tr, tr_plural
+from . import tag_hierarchy
 from . import icons, styles
 from .tags_db import MAX_TAG_LENGTH
 from .tag_suggestions import TagSuggestionBox
@@ -205,11 +206,31 @@ class ManageTagsDialog(QDialog):
     def _entry_label(self, name, count):
         return f"{name}  ({self._entry_text(count)})"
 
+    def _subtree_count(self, name):
+        """Entries in the subtree of `name` (0 when the path is unknown)."""
+        return self._subtree_counts.get(tag_hierarchy.path_key(name), 0)
+
     def _reload_tags(self):
-        self._counts = self.tags_db.tag_entry_counts()
+        # Every stored tag plus the intermediate levels ("virtual" nodes) the
+        # user can pick: a parent covers its whole subtree.
+        self._counts = {
+            path: subtree
+            for path, _direct, subtree, _real in self.tags_db.tag_tree()
+        }
+        self._subtree_counts = {
+            tag_hierarchy.path_key(path): count for path, count in self._counts.items()
+        }
         # A reload follows a merge or a deletion: keep the source tags that
-        # still exist, drop the ones that disappeared.
-        self._selected = [name for name in self._selected if name in self._counts]
+        # still exist, drop the ones that disappeared (and use the current
+        # spelling of the ones that remain).
+        display_by_key = {
+            tag_hierarchy.path_key(path): path for path in self._counts
+        }
+        self._selected = [
+            display_by_key[tag_hierarchy.path_key(name)]
+            for name in self._selected
+            if tag_hierarchy.path_key(name) in display_by_key
+        ]
         self._available_items = {}
         self._available_labels = {}
 
@@ -255,10 +276,15 @@ class ManageTagsDialog(QDialog):
 
     def _apply_filter(self, text):
         """Hide the tags not matching the filter; the current selection is
-        not affected by filtering."""
+        not affected by filtering.
+
+        The filter is a prefix match on the whole tag path, ignoring letter
+        case: "Te" shows "Test", "test 1", "tetete", ..."""
         needle = text.strip().casefold()
         for name, item in self._available_items.items():
-            item.setHidden(bool(needle) and needle not in name.casefold())
+            item.setHidden(
+                bool(needle) and not name.casefold().startswith(needle)
+            )
         self._update_add_btn()
 
     def _sync_available_marks(self):
@@ -267,7 +293,7 @@ class ManageTagsDialog(QDialog):
         again is a harmless no-op."""
         for name, label in self._available_labels.items():
             mark = "\u2713 " if name in self._selected else ""
-            label.setText(mark + self._entry_label(name, self._counts.get(name, 0)))
+            label.setText(mark + self._entry_label(name, self._subtree_count(name)))
 
     def _update_add_btn(self):
         item = self.available_list.currentItem()
@@ -339,12 +365,18 @@ class ManageTagsDialog(QDialog):
 
     def _update_summary(self):
         target = self.tags_db.normalize_tag(self.target_edit.text())
+        target_key = tag_hierarchy.path_key(target)
         # The target itself is never a source (merging it into itself would
         # be a no-op), so it is left out of the counts below - and out of
-        # the merge itself, see _confirm_merge.
-        sources = [name for name in self._selected if name != target]
+        # the merge itself, see _confirm_merge. Branching tags: a path and
+        # its ancestors (or descendants) are the same tree, so a source that
+        # overlaps the target is not counted either.
+        sources = [
+            name for name in self._selected
+            if tag_hierarchy.path_key(name) != target_key
+        ]
         if sources:
-            entries = sum(self._counts.get(name, 0) for name in sources)
+            entries = self.tags_db.entries_under(sources)
             self.selected_label.setText(tr(
                 "manage_tags.selected",
                 tags=tr_plural("manage_tags.tag_count", len(sources)),
@@ -353,12 +385,13 @@ class ManageTagsDialog(QDialog):
         else:
             self.selected_label.setText(tr("manage_tags.selected_none"))
 
+        target_count = self._subtree_count(target) if target else 0
         if not target:
             self.target_label.setText(tr("manage_tags.target_empty"))
-        elif target in self._counts:
+        elif target_count:
             self.target_label.setText(tr(
                 "manage_tags.target_existing",
-                entries=self._entry_text(self._counts[target]),
+                entries=self._entry_text(target_count),
             ))
         else:
             self.target_label.setText(tr("manage_tags.target_new"))
@@ -379,13 +412,13 @@ class ManageTagsDialog(QDialog):
         self._refresh_play_btn()
 
     def _delete_tag(self, name):
-        """Delete the tag (and every entry of it) after confirming."""
+        """Delete the tag (and its whole subtree) after confirming."""
         answer = QMessageBox.question(
             self, tr("manage_tags.delete_title"),
             tr(
                 "manage_tags.delete_confirm",
                 tag=name,
-                entries=self._entry_text(self._counts.get(name, 0)),
+                entries=self._entry_text(self._subtree_count(name)),
             ),
             defaultButton=QMessageBox.StandardButton.No,
         )
@@ -402,8 +435,11 @@ class ManageTagsDialog(QDialog):
             return
 
         self.deleted_any = True
-        self._selected = [n for n in self._selected if n != name]
-        if self.tags_db.normalize_tag(self.target_edit.text()) == name:
+        self._selected = [
+            n for n in self._selected
+            if not tag_hierarchy.is_under(n, name)
+        ]
+        if tag_hierarchy.is_under(self.tags_db.normalize_tag(self.target_edit.text()), name):
             self.target_edit.clear()
         if self.main_window is not None:
             self.main_window.on_tag_deleted(name)
@@ -450,12 +486,16 @@ class ManageTagsDialog(QDialog):
     # ------------------------------------------------------------------
     def _confirm_merge(self):
         target = self.tags_db.normalize_tag(self.target_edit.text())
-        sources = [name for name in self._selected if name != target]
+        target_key = tag_hierarchy.path_key(target)
+        sources = [
+            name for name in self._selected
+            if tag_hierarchy.path_key(name) != target_key
+        ]
         if not sources or not target:
             return
 
-        source_entries = sum(self._counts.get(name, 0) for name in sources)
-        target_entries = self._counts.get(target, 0)
+        source_entries = self.tags_db.entries_under(sources)
+        target_entries = self._subtree_count(target)
         if len(sources) == 1:
             question = tr(
                 "manage_tags.confirm_single",

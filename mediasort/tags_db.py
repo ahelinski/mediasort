@@ -6,10 +6,17 @@ A tag is a short string (validated/truncated to MAX_TAG_LENGTH elsewhere,
 but also enforced here as a safety net).
 
 Schema:
-  tags(id, name UNIQUE, last_assigned_at, last_viewed_at)
+  tags(id, name UNIQUE, name_key, last_assigned_at, last_viewed_at)
       last_assigned_at drives the "recently assigned tags" list used by
       the assign-tag dialog; last_viewed_at drives the "recently viewed
       tags" list used by the browse-by-tag dialog.
+      name_key is the case-insensitive identity of the tag path (see
+      tag_hierarchy): segments trimmed and case-folded, joined with a
+      single dot. It has a UNIQUE index, so "Projekt A" and "PROJEKT A"
+      can never coexist as two tags - the first spelling is reused. Tag
+      names are branching paths ("Projekt A.Test 1.Case 1"): lookups and
+      listings cover the whole subtree below a path, while the hierarchy
+      itself is derived and needs no extra tables.
   tag_assignments(id, tag_id, file_path, timestamp_sec, created_at, score)
       timestamp_sec is WHOLE_FILE_MARKER (-1) for a whole-file tag, or a
       non-negative integer second for a video-timestamp tag. Note: NULL
@@ -33,6 +40,7 @@ from typing import Self
 
 from .i18n import tr_plural
 from .app_log import log_exception
+from . import tag_hierarchy
 
 APP_DIR = Path(__file__).resolve().parent
 DEFAULT_DB_PATH = APP_DIR / "tags.db"
@@ -79,6 +87,7 @@ class TagsDatabase:
             CREATE TABLE IF NOT EXISTS tags (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL UNIQUE,
+                name_key TEXT,
                 last_assigned_at REAL DEFAULT 0,
                 last_viewed_at REAL DEFAULT 0
             );
@@ -109,13 +118,66 @@ class TagsDatabase:
             self.conn.execute(
                 "ALTER TABLE tag_assignments ADD COLUMN score INTEGER NOT NULL DEFAULT 0"
             )
+        tag_columns = {
+            row["name"] for row in self.conn.execute("PRAGMA table_info(tags)")
+        }
+        if "name_key" not in tag_columns:
+            self.conn.execute("ALTER TABLE tags ADD COLUMN name_key TEXT")
+        self._migrate_tag_keys()
+        self.conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_tags_name_key ON tags(name_key)"
+        )
+
+    def _migrate_tag_keys(self):
+        """Fill ``name_key`` and merge tags that differed only in letter
+        case.  A merged group keeps the lowercase spelling; the entries of
+        the other spellings are moved into it (identical entries merge,
+        the higher score wins) and the redundant tag rows are removed."""
+        rows = self.conn.execute(
+            "SELECT id, name, name_key, last_assigned_at, last_viewed_at "
+            "FROM tags ORDER BY id"
+        ).fetchall()
+        groups = {}
+        for row in rows:
+            groups.setdefault(self.tag_key(row["name"]), []).append(row)
+        for key, group in groups.items():
+            if len(group) == 1:
+                row = group[0]
+                if row["name_key"] != key:
+                    self.conn.execute(
+                        "UPDATE tags SET name_key = ? WHERE id = ?", (key, row["id"])
+                    )
+                continue
+            canonical = group[0]
+            canonical_id = canonical["id"]
+            last_assigned = max((r["last_assigned_at"] or 0.0) for r in group)
+            last_viewed = max((r["last_viewed_at"] or 0.0) for r in group)
+            for other in group[1:]:
+                self._merge_tag_row_into(canonical_id, other["id"])
+                self.conn.execute("DELETE FROM tags WHERE id = ?", (other["id"],))
+            lowered = self.normalize_tag(canonical["name"]).lower()
+            self.conn.execute(
+                "UPDATE tags SET name = ?, name_key = ?, last_assigned_at = ?, "
+                "last_viewed_at = ? WHERE id = ?",
+                (lowered, key, last_assigned, last_viewed, canonical_id),
+            )
+        self.conn.commit()
 
     # -- helpers ----------------------------------------------------------
     @staticmethod
     def normalize_tag(text):
-        """Trim and truncate a tag to MAX_TAG_LENGTH. Spaces inside are
-        preserved (only leading/trailing whitespace is stripped)."""
-        return (text or "").strip()[:MAX_TAG_LENGTH]
+        """Trim and truncate a tag to MAX_TAG_LENGTH.
+
+        Spaces inside a segment are preserved; the segments of a branching
+        path are trimmed and empty segments are dropped, so
+        "Projekt A . Test 1" becomes "Projekt A.Test 1"."""
+        name = ".".join(tag_hierarchy.segments(text))
+        return name[:MAX_TAG_LENGTH].rstrip(".")
+
+    @staticmethod
+    def tag_key(name):
+        """Case-insensitive identity of a tag path (the ``name_key`` column)."""
+        return tag_hierarchy.path_key(name)
 
     @staticmethod
     def _to_db_timestamp(timestamp_sec):
@@ -126,17 +188,66 @@ class TagsDatabase:
         return None if db_value == WHOLE_FILE_MARKER else db_value
 
     def _find_tag_id(self, name):
-        cur = self.conn.execute("SELECT id FROM tags WHERE name = ?", (name,))
+        cur = self.conn.execute(
+            "SELECT id FROM tags WHERE name_key = ?", (self.tag_key(name),)
+        )
         row = cur.fetchone()
         return row["id"] if row else None
 
     def _get_or_create_tag(self, name):
+        name = self.normalize_tag(name)
         tag_id = self._find_tag_id(name)
         if tag_id is not None:
             return tag_id
-        cur = self.conn.execute("INSERT INTO tags(name) VALUES (?)", (name,))
+        cur = self.conn.execute(
+            "INSERT INTO tags(name, name_key) VALUES (?, ?)",
+            (name, self.tag_key(name)),
+        )
         self.conn.commit()
         return cur.lastrowid
+
+    def _subtree_tag_ids(self, name):
+        """Ids of `name` and every stored tag below it (segment-wise,
+        case-insensitive)."""
+        key = self.tag_key(name)
+        if not key:
+            return []
+        pattern = (
+            key.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            + ".%"
+        )
+        cur = self.conn.execute(
+            "SELECT id FROM tags WHERE name_key = ? OR name_key LIKE ? ESCAPE '\\'",
+            (key, pattern),
+        )
+        return [row["id"] for row in cur.fetchall()]
+
+    def _merge_tag_row_into(self, target_id, source_id):
+        """Move every assignment of tag row `source_id` into `target_id`,
+        merging entries that already exist (the higher score wins).
+        Returns ``(moved, dropped)``."""
+        moved = self.conn.execute(
+            "UPDATE OR IGNORE tag_assignments SET tag_id = ? WHERE tag_id = ?",
+            (target_id, source_id),
+        ).rowcount
+        conflicts = self.conn.execute(
+            "SELECT s.score AS score, t.id AS target_row_id, t.score AS target_score "
+            "FROM tag_assignments s JOIN tag_assignments t "
+            "  ON t.tag_id = ? AND t.file_path = s.file_path "
+            " AND t.timestamp_sec = s.timestamp_sec "
+            "WHERE s.tag_id = ?",
+            (target_id, source_id),
+        ).fetchall()
+        for conflict in conflicts:
+            if int(conflict["score"]) > int(conflict["target_score"]):
+                self.conn.execute(
+                    "UPDATE tag_assignments SET score = ? WHERE id = ?",
+                    (int(conflict["score"]), conflict["target_row_id"]),
+                )
+        dropped = self.conn.execute(
+            "DELETE FROM tag_assignments WHERE tag_id = ?", (source_id,)
+        ).rowcount
+        return moved, dropped
 
     # -- assignment ---------------------------------------------------------
     def assign_tag(self, name, file_path, timestamp_sec=None, score=0):
@@ -195,16 +306,17 @@ class TagsDatabase:
         return self.score_for(name, file_path, timestamp_sec)
 
     def max_tag_scores(self, name):
-        """Return ``{file_path: highest_score}`` for one tag, over both its
-        whole-file and its timestamp entries - used by the Browse dialog's
-        "sort/filter by tag score" options."""
-        tag_id = self._find_tag_id(self.normalize_tag(name))
-        if tag_id is None:
+        """Return ``{file_path: highest_score}`` for `name` and every tag
+        below it (whole-file and timestamp entries alike) - used by the
+        Browse dialog's "sort/filter by tag score" options."""
+        ids = self._subtree_tag_ids(self.normalize_tag(name))
+        if not ids:
             return {}
+        placeholders = ",".join("?" * len(ids))
         cursor = self.conn.execute(
-            "SELECT file_path, MAX(score) AS score FROM tag_assignments "
-            "WHERE tag_id = ? GROUP BY file_path",
-            (tag_id,),
+            f"SELECT file_path, MAX(score) AS score FROM tag_assignments "
+            f"WHERE tag_id IN ({placeholders}) GROUP BY file_path",
+            ids,
         )
         return {row["file_path"]: int(row["score"]) for row in cursor.fetchall()}
 
@@ -223,6 +335,64 @@ class TagsDatabase:
     def remove_tag_from_files(self, tag: str, files: list[str]):
         for file in files:
             self.remove_tag(tag, file)
+
+    def move_entry(self, name, file_path, timestamp_sec, new_name, new_timestamp_sec):
+        """Move ONE entry (tag + file + timestamp) to a new name and/or
+        timestamp, keeping its score.
+
+        Used by the "Manage File Tags" edit form: renaming a tag or changing
+        its time must not reset its rating. When an entry with the new
+        name/time already exists on that file, the two are merged and the
+        higher score is kept.
+
+        Returns the resulting score of the destination entry, or None when
+        the source entry does not exist (or a name is empty).
+        """
+        name = self.normalize_tag(name)
+        new_name = self.normalize_tag(new_name)
+        if not name or not new_name:
+            return None
+        source_id = self._find_tag_id(name)
+        if source_id is None:
+            return None
+        old_ts = self._to_db_timestamp(timestamp_sec)
+        row = self.conn.execute(
+            "SELECT id, score FROM tag_assignments "
+            "WHERE tag_id = ? AND file_path = ? AND timestamp_sec = ?",
+            (source_id, str(file_path), old_ts),
+        ).fetchone()
+        if row is None:
+            return None
+        score = int(row["score"])
+        new_ts = self._to_db_timestamp(new_timestamp_sec)
+        if name == new_name and old_ts == new_ts:
+            return score
+        target_id = self._get_or_create_tag(new_name)
+        try:
+            self.conn.execute(
+                "UPDATE tag_assignments SET tag_id = ?, timestamp_sec = ? WHERE id = ?",
+                (target_id, new_ts, row["id"]),
+            )
+        except sqlite3.IntegrityError:
+            # The destination entry already exists: merge into it, keeping
+            # the higher score, then drop the moved row.
+            existing = self.conn.execute(
+                "SELECT id, score FROM tag_assignments "
+                "WHERE tag_id = ? AND file_path = ? AND timestamp_sec = ?",
+                (target_id, str(file_path), new_ts),
+            ).fetchone()
+            if existing is not None and int(existing["score"]) < score:
+                self.conn.execute(
+                    "UPDATE tag_assignments SET score = ? WHERE id = ?",
+                    (score, existing["id"]),
+                )
+            self.conn.execute("DELETE FROM tag_assignments WHERE id = ?", (row["id"],))
+        self.conn.execute(
+            "UPDATE tags SET last_assigned_at = MAX(last_assigned_at, ?) WHERE id = ?",
+            (time.time(), target_id),
+        )
+        self.conn.commit()
+        return self.score_for(new_name, file_path, new_timestamp_sec)
 
     # -- queries ----------------------------------------------------------
     def all_assignments(self):
@@ -299,7 +469,7 @@ class TagsDatabase:
         if start_ms is None or end_ms is None or end_ms <= start_ms:
             return 0
         copied = 0
-        for name, ts in self.file_tags(source_path):
+        for name, ts, score in self.file_tags_scored(source_path):
             if ts is None:
                 continue
             ts_ms = int(ts) * 1000
@@ -308,7 +478,7 @@ class TagsDatabase:
             shifted_ms = ts_ms - start_ms
             new_ts = int((shifted_ms + 500) // 1000)  # nearest integer second
             new_ts = max(0, new_ts)
-            if self.assign_tag(name, str(target_path), new_ts):
+            if self.assign_tag(name, str(target_path), new_ts, score=score):
                 copied += 1
         return copied
 
@@ -338,16 +508,19 @@ class TagsDatabase:
         """Return ``[(file_path, timestamp_sec_or_None, score), ...]`` for
         every instance of a tag (one row per whole-file or per-timestamp
         assignment), ordered like instances_for_tag."""
-        tag_id = self._find_tag_id(self.normalize_tag(name))
-        if tag_id is None:
+        ids = self._subtree_tag_ids(self.normalize_tag(name))
+        if not ids:
             return []
+        placeholders = ",".join("?" * len(ids))
         cur = self.conn.execute(
-            """
-            SELECT file_path, timestamp_sec, score FROM tag_assignments
-            WHERE tag_id = ?
-            ORDER BY file_path ASC, timestamp_sec ASC
+            f"""
+            SELECT a.file_path AS file_path, a.timestamp_sec AS timestamp_sec,
+                   a.score AS score
+            FROM tag_assignments a JOIN tags t ON t.id = a.tag_id
+            WHERE a.tag_id IN ({placeholders})
+            ORDER BY a.file_path ASC, a.timestamp_sec ASC, t.name COLLATE NOCASE ASC
             """,
-            (tag_id,),
+            ids,
         )
         return [
             (r["file_path"], self._from_db_timestamp(r["timestamp_sec"]), int(r["score"]))
@@ -394,18 +567,78 @@ class TagsDatabase:
         return [r["name"] for r in cur.fetchall()]
 
     def files_for_tag(self, name):
-        """Return the sorted list of DISTINCT file paths carrying `name`
-        anywhere (whole-file or any timestamp) - each file listed once,
-        regardless of how many timestamp tags it has. Used by the
-        Open/Browse dialog's "tag only" / "folder + tag" filtering."""
-        tag_id = self._find_tag_id(self.normalize_tag(name))
-        if tag_id is None:
+        """Return the sorted list of DISTINCT file paths carrying `name` or
+        any tag below it, anywhere (whole-file or any timestamp) - each
+        file listed once, regardless of how many timestamp tags it has.
+        Used by the Open/Browse dialog's "tag only" / "folder + tag"
+        filtering."""
+        ids = self._subtree_tag_ids(self.normalize_tag(name))
+        if not ids:
             return []
+        placeholders = ",".join("?" * len(ids))
         cur = self.conn.execute(
-            "SELECT DISTINCT file_path FROM tag_assignments WHERE tag_id = ? ORDER BY file_path ASC",
-            (tag_id,),
+            f"SELECT DISTINCT file_path FROM tag_assignments "
+            f"WHERE tag_id IN ({placeholders}) ORDER BY file_path ASC",
+            ids,
         )
         return [r["file_path"] for r in cur.fetchall()]
+
+    def tag_tree(self):
+        """Return ``[(display_path, direct_entries, subtree_entries, is_real), ...]``
+        for every stored tag and every intermediate ("virtual") level,
+        sorted case-insensitively by path.
+
+        A virtual node is the prefix of a longer tag (e.g. "Projekt A" when
+        only "Projekt A.Test 1.Case 1" is stored): it has no entries of its
+        own and its subtree count is the sum below it.  The stored spelling
+        wins for a path that exists as a real tag."""
+        counts = self.tag_entry_counts()
+        nodes = {}
+        for name in sorted(counts, key=lambda n: (n.casefold(), n)):
+            parts = tag_hierarchy.segments(name)
+            direct = counts[name]
+            for depth in range(1, len(parts) + 1):
+                key = ".".join(part.casefold() for part in parts[:depth])
+                real = depth == len(parts)
+                node = nodes.get(key)
+                if node is None:
+                    node = {
+                        "path": ".".join(parts[:depth]),
+                        "direct": 0,
+                        "subtree": 0,
+                        "real": False,
+                    }
+                    nodes[key] = node
+                node["subtree"] += direct
+                if real:
+                    node["direct"] += direct
+                    node["real"] = True
+                    node["path"] = name
+        return [
+            (node["path"], node["direct"], node["subtree"], node["real"])
+            for _key, node in sorted(nodes.items())
+        ]
+
+    def tag_paths(self):
+        """Every tag path a user can pick: stored tags plus their virtual
+        ancestors, sorted case-insensitively."""
+        return [path for path, _direct, _subtree, _real in self.tag_tree()]
+
+    def entries_under(self, names):
+        """Number of entries in the union of the subtrees of `names` (used
+        for the merge summary so overlapping selections are not counted
+        twice)."""
+        ids = set()
+        for name in names:
+            ids.update(self._subtree_tag_ids(name))
+        if not ids:
+            return 0
+        placeholders = ",".join("?" * len(ids))
+        row = self.conn.execute(
+            f"SELECT COUNT(*) AS n FROM tag_assignments WHERE tag_id IN ({placeholders})",
+            list(ids),
+        ).fetchone()
+        return row["n"]
 
 
 
@@ -446,7 +679,7 @@ class TagsDatabase:
         called after a tagged file is moved, so its tags follow it
         instead of becoming orphaned. If `new_path` already happens to
         carry the exact same tag (whole-file or same-second timestamp),
-        that specific old row is dropped instead of duplicated."""
+        the two entries are merged and the higher score is kept."""
         old_path, new_path = str(old_path), str(new_path)
         if old_path == new_path:
             return
@@ -456,7 +689,22 @@ class TagsDatabase:
         )
         # Any rows that couldn't move because of a conflict (new_path
         # already had that exact tag) are now redundant leftovers still
-        # pointing at old_path - remove them.
+        # pointing at old_path - merge their score into the existing entry
+        # (keeping the higher one) and then remove them.
+        conflicts = self.conn.execute(
+            "SELECT s.score AS score, t.id AS target_row_id, t.score AS target_score "
+            "FROM tag_assignments s JOIN tag_assignments t "
+            "  ON t.tag_id = s.tag_id AND t.file_path = ? "
+            " AND t.timestamp_sec = s.timestamp_sec "
+            "WHERE s.file_path = ?",
+            (new_path, old_path),
+        ).fetchall()
+        for conflict in conflicts:
+            if int(conflict["score"]) > int(conflict["target_score"]):
+                self.conn.execute(
+                    "UPDATE tag_assignments SET score = ? WHERE id = ?",
+                    (int(conflict["score"]), conflict["target_row_id"]),
+                )
         self.conn.execute("DELETE FROM tag_assignments WHERE file_path = ?", (old_path,))
         self.conn.commit()
 
@@ -555,17 +803,20 @@ class TagsDatabase:
         return {r["name"]: r["n"] for r in cur.fetchall()}
 
     def merge_tags(self, source_tags, target_tag):
-        """Merge (or rename) tags: move every entry of each source tag to
-        `target_tag`, creating the target when it does not exist yet, then
-        delete the now-empty source tags.
+        """Merge (or rename) tags: every entry of each source tag moves to
+        `target_tag` (creating the target when it does not exist yet) and the
+        now-empty source tags are removed.
 
-        Entries are moved "as they are": a whole-file entry stays a
-        whole-file entry, a video-timestamp entry keeps its second. When
-        the target already has the exact same entry (same file; and, for a
-        timestamp entry, the same second), the redundant source entry is
-        simply dropped - which matches the "don't assign the same tag
-        twice" rule used everywhere else. Merging a single source tag into
-        another name is therefore also the "rename tag" operation.
+        Branching paths: a source may be a whole prefix. Every stored tag
+        below it keeps its suffix and gets the prefix replaced by the target
+        ("Projekt A.Test 1.Case 1" merged into "Projekt X" becomes
+        "Projekt X.Test 1.Case 1"); an entry of the source path itself
+        becomes the target. Entries are moved "as they are": a whole-file
+        entry stays whole-file, a timestamp entry keeps its second, and the
+        entry's score travels with it. When the target already has the same
+        entry (same file; and, for a timestamp entry, the same second), the
+        two merge and the **higher** score is kept. Merging a single source
+        tag into another name is therefore also the "rename tag" operation.
 
         The target inherits the most recent "assigned"/"viewed" timestamps
         of the merged source tags, so a rename does not push the tag out
@@ -574,62 +825,86 @@ class TagsDatabase:
         Returns a dict with ``target``, ``sources`` (the names actually
         merged), ``entries`` (all source entries), ``moved``, ``dropped``
         and ``target_entries`` (the target's entry count afterwards), or
-        None when there is nothing to do (empty target, no source tag that
-        exists, or every source is already the target).
+        None when there is nothing to do.
         """
         try:
             target = self.normalize_tag(target_tag)
             if not target:
                 return None
-            # Keep only usable source tags: non-empty, different from the
-            # target, de-duplicated and actually present in the database.
+            target_key = self.tag_key(target)
             sources = []
             for name in source_tags or []:
                 name = self.normalize_tag(name)
-                if (name and name != target and name not in sources
-                        and self._find_tag_id(name) is not None):
-                    sources.append(name)
+                if not name or self.tag_key(name) == target_key:
+                    continue
+                if any(self.tag_key(name) == self.tag_key(existing) for existing in sources):
+                    continue
+                sources.append(name)
             if not sources:
                 return None
 
-            self.conn.execute("INSERT OR IGNORE INTO tags(name) VALUES (?)", (target,))
-            target_id = self._find_tag_id(target)
+            rows = self.conn.execute(
+                "SELECT id, name, last_assigned_at, last_viewed_at FROM tags"
+            ).fetchall()
+            plan = []              # (source_id, new_name, row)
+            for row in rows:
+                for source in sources:
+                    if not tag_hierarchy.is_under(row["name"], source):
+                        continue
+                    suffix = tag_hierarchy.suffix_after(row["name"], source) or []
+                    new_name = target + ("." + ".".join(suffix) if suffix else "")
+                    new_name = self.normalize_tag(new_name)
+                    if self.tag_key(new_name) != self.tag_key(row["name"]):
+                        plan.append((row["id"], new_name, row))
+                    break
+            if not plan:
+                return None
+
+            # Create every destination tag row first, so a row that is both a
+            # source and a destination of another source is never deleted from
+            # under itself.
+            target_ids = {}
+            for _source_id, new_name, _row in plan:
+                key = self.tag_key(new_name)
+                if key not in target_ids:
+                    target_ids[key] = self._get_or_create_tag(new_name)
+            destination_ids = set(target_ids.values())
 
             entries = moved = dropped = 0
             last_assigned = last_viewed = 0.0
-            for name in sources:
-                row = self.conn.execute(
-                    "SELECT id, last_assigned_at, last_viewed_at FROM tags WHERE name = ?",
-                    (name,),
-                ).fetchone()
-                src_id = row["id"]
+            touched = set()
+            for source_id, new_name, row in plan:
+                if source_id in destination_ids:
+                    continue
+                target_id = target_ids[self.tag_key(new_name)]
                 entries += self.conn.execute(
                     "SELECT COUNT(*) AS n FROM tag_assignments WHERE tag_id = ?",
-                    (src_id,),
+                    (source_id,),
                 ).fetchone()["n"]
                 last_assigned = max(last_assigned, row["last_assigned_at"] or 0.0)
                 last_viewed = max(last_viewed, row["last_viewed_at"] or 0.0)
-                # Move everything that doesn't conflict with an existing
-                # target entry (the UNIQUE constraint keeps those out)...
-                moved += self.conn.execute(
-                    "UPDATE OR IGNORE tag_assignments SET tag_id = ? WHERE tag_id = ?",
-                    (target_id, src_id),
-                ).rowcount
-                # ...drop the conflicting leftovers, then the source tag.
-                dropped += self.conn.execute(
-                    "DELETE FROM tag_assignments WHERE tag_id = ?", (src_id,)
-                ).rowcount
-                self.conn.execute("DELETE FROM tags WHERE id = ?", (src_id,))
+                row_moved, row_dropped = self._merge_tag_row_into(target_id, source_id)
+                moved += row_moved
+                dropped += row_dropped
+                self.conn.execute("DELETE FROM tags WHERE id = ?", (source_id,))
+                touched.add(target_id)
 
-            self.conn.execute(
-                "UPDATE tags SET last_assigned_at = MAX(last_assigned_at, ?), "
-                "last_viewed_at = MAX(last_viewed_at, ?) WHERE id = ?",
-                (last_assigned, last_viewed, target_id),
-            )
-            target_entries = self.conn.execute(
-                "SELECT COUNT(*) AS n FROM tag_assignments WHERE tag_id = ?",
-                (target_id,),
-            ).fetchone()["n"]
+            for target_id in touched:
+                self.conn.execute(
+                    "UPDATE tags SET last_assigned_at = MAX(last_assigned_at, ?), "
+                    "last_viewed_at = MAX(last_viewed_at, ?) WHERE id = ?",
+                    (last_assigned, last_viewed, target_id),
+                )
+            target_id = self._find_tag_id(target)
+            target_entries = 0
+            if target_id is not None:
+                subtree = self._subtree_tag_ids(target)
+                placeholders = ",".join("?" * len(subtree))
+                target_entries = self.conn.execute(
+                    f"SELECT COUNT(*) AS n FROM tag_assignments "
+                    f"WHERE tag_id IN ({placeholders})",
+                    subtree,
+                ).fetchone()["n"]
             self.conn.commit()
         except Exception as e:
             log_exception("merge_tags", e)
@@ -644,23 +919,28 @@ class TagsDatabase:
         }
 
     def delete_tag(self, name):
-        """Delete a tag and every one of its entries (whole-file and
-        timestamp alike).  Returns the number of entries that were
-        removed, or 0 when the tag is not in the database.
+        """Delete a tag and every tag below it (whole-file and timestamp
+        entries alike).  Returns the number of entries that were removed,
+        or 0 when nothing matches.
 
-        Used by the "Manage tags" window's trash button; the caller is
+        Used by the "Manage All Tags" window's trash button; the caller is
         responsible for confirming with the user first."""
         try:
-            name = self.normalize_tag(name)
-            tag_id = self._find_tag_id(name)
-            if tag_id is None:
+            ids = self._subtree_tag_ids(self.normalize_tag(name))
+            if not ids:
                 return 0
+            placeholders = ",".join("?" * len(ids))
             removed = self.conn.execute(
-                "SELECT COUNT(*) AS n FROM tag_assignments WHERE tag_id = ?",
-                (tag_id,),
+                f"SELECT COUNT(*) AS n FROM tag_assignments "
+                f"WHERE tag_id IN ({placeholders})",
+                ids,
             ).fetchone()["n"]
-            self.conn.execute("DELETE FROM tag_assignments WHERE tag_id = ?", (tag_id,))
-            self.conn.execute("DELETE FROM tags WHERE id = ?", (tag_id,))
+            self.conn.execute(
+                f"DELETE FROM tag_assignments WHERE tag_id IN ({placeholders})", ids
+            )
+            self.conn.execute(
+                f"DELETE FROM tags WHERE id IN ({placeholders})", ids
+            )
             self.conn.commit()
         except Exception as e:
             log_exception("delete_tag", e)

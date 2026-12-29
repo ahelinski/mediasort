@@ -124,6 +124,10 @@ created automatically at first launch if it does not exist).
   guarantees you can always move from a video to a photo and back, even when
   `→`/`←` are busy seeking. Navigation wraps around at the ends of the
   list.
+- `F1` — opens the **keyboard-shortcut reference** (see
+  [Configuring keyboard shortcuts](#configuring-keyboard-shortcuts)):
+  all effective bindings, quick tags, fixed dialog keys and the path of
+  the settings file currently in use.
 
 ### File information (small on-screen text)
 - Top-left corner: `{file name} ({number}/{total number of files})`, always
@@ -398,17 +402,30 @@ each other:
      trees). The depth can be changed in `settings.json` via
      `browse_subfolder_depth` (0 = the folder itself only, 1 = folder +
      immediate subfolders [default], 2 = also their subfolders, etc.).
-2. **Tag** — a list of all known tags, alphabetically; you can select
-   **one or several** (Ctrl/Shift+click, or none). The "Clear tag" button
-   clears the choice. Below the list there is a **"Union (OR)" /
-   "Intersection (AND)"** toggle deciding how the selected tags are
-   combined.
+2. **Tag** — a list of all known tags, alphabetically, together with the
+   intermediate levels of branching tags (virtual ancestors, e.g.
+   `Projekt A.Test 1` when only `Projekt A.Test 1.Case 1` is stored);
+   selecting a parent matches its whole subtree. Above the list there is a
+   **filter field** (with per-level suggestions, like the tag fields
+   elsewhere): it hides every tag whose path does not contain the typed
+   text (case-insensitive). A tag is selected with a **single click** and
+   deselected with the next click; a selection **survives filtering** — a
+   picked tag that disappears from the list stays selected. You can select
+   **one or several** (Ctrl/Shift+click keeps the extended behaviour, or
+   none). The "Clear tag" button clears the choice. Below the list there is
+   a **"Union (OR)" / "Intersection (AND)"** toggle deciding how the
+   selected tags are combined. When the results are opened **by tag**, a
+   video starts at the **first timestamp-tagged moment** the selected tags
+   (their whole subtrees) tag on that file - a file carrying only a
+   whole-file tag still opens at 0:00. While the score filter is on, only
+   entries at or above the threshold determine that moment.
 3. **File type** — "Photos and videos" (default), "Photos only" or "Videos
    only". Below there is a **"Filter timestamp tags"** checkbox: when
    checked, at least one tag must be selected, and while a video plays only
    the timestamp tags of the selected tags are shown on screen, while `E`/`Q`
    navigation (previous/next mark) jumps only between them. Dialogs (e.g.
    "File tags", `T`) still show all tags, without filtering. The filter
+   also covers the sub-tags of a selected branching path. The filter
    stays active until the Open/Browse dialog is confirmed again (or another
    folder is opened).
    - Below it there is the **"Tag score filter:"** checkbox with a small
@@ -466,6 +483,21 @@ The same tag cannot be assigned twice to the same file, nor twice to the
 same second of a video — such an attempt is silently ignored (without an
 error message).
 
+**Branching tags.** A tag name may be a hierarchy of levels separated by
+dots: `root.sub.sub`. A lookup for a path covers that tag itself **and
+every tag below it** — looking up `Projekt A` finds `Projekt A`,
+`Projekt A.Test 1`, `Projekt A.Test 1.Case 1`, ...; a bare lower-level name
+(`Test 1`) is not a path on its own and returns nothing (the lookup is
+always anchored at the root). Levels are matched case-insensitively and a
+tag's identity ignores letter case: `PROJEKT A` and `Projekt A` are the
+same tag, the first spelling is reused, and a database migrated with
+several case variants of one tag merges them into the **lowercase**
+spelling (entries merge, the higher score wins). Intermediate levels that
+are not stored as tags themselves (e.g. `Projekt A.Test 1` when only
+`Projekt A.Test 1.Case 1` exists) still appear as selectable "virtual"
+nodes in the tag lists, with a count equal to the sum of the entries below
+them.
+
 **Tags and the file lifecycle:**
 - When a tagged file is **moved** (copy/move dialog, Move action), all of
   its tag-database entries **follow it** to the new location automatically —
@@ -480,10 +512,14 @@ error message).
 - **`Ctrl+T` — assign tag** — opens a dialog with the list of **most
   recently assigned tags** (newest on top); tags already assigned to the
   current file are marked with `✓`. You can choose a tag from the list or
-  type a new one. Typing in the field also autocompletes: after two
-  characters a small popup lists existing tags starting with those
-  letters (case-insensitive) — the first `↓` fills the field with the
-  first suggestion, further `↓`/`↑` walk through the rest. The dialog
+  type a new one. Typing in the field also autocompletes, **level by
+  level**: after two characters of a root the popup lists the root tags
+  starting with those letters, and after a dot it lists the next level of
+  the chosen path (only the next segment is shown - picking it fills the
+  full path, so a further dot continues down the hierarchy). The first
+  `↓` fills the field with the first suggestion, further `↓`/`↑` walk
+  through the rest. The same per-level suggestions appear in `T` and in
+  the merge/rename target field of `F9`, and in the `Alt+T` field. The dialog
   keeps the full feature set of the file
   operation dialog — the "Selected/Current file" context, "Invert
   selection"/"Select all" and the "Selected"/"Remaining" previews. The
@@ -511,8 +547,10 @@ error message).
     - **magnifier** (timestamp tags only) — jumps to that moment;
     - **pencil** — opens a small form to change that entry: the tag name
       and, for a timestamp tag, the time (`mm:ss`). The entry is moved to
-      the new name/time on this file; if it collides with an existing entry
-      the two simply merge, and the old name disappears from this file;
+      the new name/time on this file and **its score follows it** (a rename
+      or a new time never resets the rating); if it collides with an
+      existing entry the two merge and the higher score is kept, and the
+      old name disappears from this file;
     - **trash** — removes exactly that entry from the file (if the tag is
       assigned to several different seconds of the same video, only the
       chosen instance is removed, leaving the others untouched).
@@ -530,7 +568,10 @@ error message).
   timestamp tags exist than fit on screen (`max_visible_timestamp_tags`,
   default 20), a **`...`** marker above/below the chips - shifted inwards
   from the right edge by about five characters - shows that more tags wait
-  in that direction.
+  in that direction. Only **one row at a time** is revealed: switching to
+  another row is immediate, while the active row stays open through a 6 px
+  buffer and hides 250 ms after the pointer leaves all tag rows and their
+  buffers.
 - **Whole-file tags** are shown in the same top-right corner too, **above**
   the timestamp chips (on photos and videos alike). They have the same
   look - `Name` / `Name | 2` with `−` / `+` score buttons revealed on
@@ -587,17 +628,25 @@ row offers:
   shown in the timestamp overlay, the display is refreshed.
 - **clicking the tag name** — adds it to the *source tags* selection of the
   merge/rename action below (the `×` on the right-hand list removes it).
+- **the filter field** — shows only the tags whose path **starts** with the
+  typed text (case-insensitive prefix match: `Te` lists `Test`, `test 1`,
+  `tetete`, ...).
 - **Merge / Rename** — the chosen source tags are listed on the right (each
   with its number of entries and an `×`), the target tag is typed in (an
   existing tag via autocomplete, or a brand-new name), and after a
   confirmation — worded as a *rename* for one source tag and as a *merge*
   for several — every entry of the source tags is moved to the target tag
-  and the source tags are deleted:
+  and the source tags are deleted. A source may also be a **branch**: its
+  sub-tags keep their suffix and get the prefix replaced
+  (`Projekt A.Test 1` → `Projekt X.Test 1`); deleting a tag removes its
+  whole subtree (the confirmation shows the total):
   - whole-file tags become whole-file tags of the target;
   - timestamp tags keep their timestamp (the video second);
+  - every entry **keeps its score** - a rename or merge never resets the
+    ratings;
   - when the target already has the exact same entry (the same file, and
-    for a timestamp tag the same second), the redundant source entry is
-    simply deleted;
+    for a timestamp tag the same second), the two merge and the **higher**
+    score is kept;
   - with a single source tag this is exactly a **rename**.
 - **Play / Pause** starts or stops the video shown behind the window
   (disabled while a photo is displayed). Opening the window pauses a playing
@@ -651,6 +700,19 @@ Every action can have **one or more** triggers (key and/or mouse button) —
 just provide a list in `settings.json`. The old format (a single string
 instead of a list) still works, for convenience and backward compatibility.
 
+Press **`F1`** (the `show_shortcuts` action in `navigation_keys`, default
+`F1`) at any time to open a scrollable reference of the current bindings.
+It lists the effective values from the settings file, the defaults used for
+actions that are absent from the file, the quick tags, and the keyboard
+shortcuts fixed in the dialog code, together with the full path of the
+settings file currently in use. The **Source** column tells whether a row
+comes from the file, from the application defaults, or is built into the
+code. The path is a **clickable link**: clicking it opens the settings file
+in the system's default editor/associated application (Windows file
+association; on Linux `xdg-open` via Qt's `QDesktopServices`). Changes made
+in the opened file take effect after the application is restarted. The
+reference also opens from inside dialogs; `Esc` or `Enter` closes it.
+
 Keys are written in the Qt format, e.g. `"Right"`, `"Escape"`, `"Space"`,
 `"C"`, `"Alt+C"`, `"Ctrl+D"`. Mouse buttons are written as `"MouseLeft"`,
 `"MouseRight"`, `"MouseMiddle"`, `"MouseBack"`, `"MouseForward"`
@@ -664,9 +726,9 @@ material.
 - **`navigation_keys`** — general shortcuts active whenever browsing
   (regardless of whether a photo or a video is displayed).
 - **`video_keys`** — shortcuts active **only** while watching a video.
-- **`file_dialog`** — shortcuts active **only** when the copy/move dialog
-  **or** the Open/Browse dialog is open (both share the same list-mode keys:
-  `R`/`H`/`F`, `F2`, `Esc`).
+- **`file_dialog`** — shortcuts active **only** while a dialog owns the
+  keyboard: copy/move and Open/Browse share `R`/`H`/`F`, `F2` and `Esc`;
+  the assign-tag dialog uses its `I`/`A` keys (invert/select all).
 
 **Priority rule**: if the same physical button is set in both
 `navigation_keys` and a context section (`video_keys`), the contextual
@@ -695,7 +757,8 @@ a photo and back, even when the arrows are busy seeking.
     "show_manage_tags_dialog": ["T"],
     "show_manage_all_tags_dialog": ["F9"],
     "show_browse_tag_dialog": ["Alt+T"],
-    "show_db_management_dialog": ["F10"]
+    "show_db_management_dialog": ["F10"],
+    "show_shortcuts": ["F1"]
   },
   "video_keys": {
     "seek_forward": ["Right"],
@@ -772,11 +835,13 @@ MediaSort/
     ├── selection_preview.py        # selection summary widget
     ├── file_operation_dialog.py   # copy/move dialog + selection
     ├── tags_db.py                  # local tag database (SQLite)
+    ├── tag_hierarchy.py            # branching tags: paths, subtree lookups, per-level suggestions
     ├── tag_assign_dialog.py        # tag assignment dialog (Ctrl+T)
     ├── tag_suggestions.py          # tag autocomplete popup for the tagging dialogs
     ├── tag_management_dialog.py    # Manage File Tags (T): rows with icons, edit form
     ├── tag_browse_dialog.py        # browsing files by tag (Alt+T)
     ├── db_management_dialog.py     # database tools: compact, CSV, folder export/import (F10)
+    ├── shortcuts_dialog.py         # keyboard-shortcut reference window (F1)
     ├── folder_export.py            # export/import a whole folder's tag data (relative paths)
     ├── manage_tags_dialog.py       # Manage All Tags (F9): browse/delete/merge + Play-Pause
     ├── trash_dialog.py             # "move to trash" confirmation (Delete key)

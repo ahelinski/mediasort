@@ -343,7 +343,7 @@
   "shortcuts_dialog.section.file_dialog": "Okna kopiowania / przenoszenia i Otwórz / Przeglądaj",
   "shortcuts_dialog.note.file_dialog": "Wspólne skróty okien plikowych; nazwa okna w nawiasie wskazuje, gdzie akcja działa.",
   "shortcuts_dialog.section.quick_tags": "Szybkie tagi",
-  "shortcuts_dialog.note.quick_tags": "Sprawdzane po powyższych skrótach: jeśli klawisz jest już używany przez wcześniejszą akcję, wygrywa tamta akcja.",
+  "shortcuts_dialog.note.quick_tags": "Nie ma wbudowanych szybkich tagów. Dodaj własne w sekcji \"quick_tags\" w settings.json, np. \"1\": \"Mój tag\". Klawisze są sprawdzane po powyższych skrótach, więc przy konflikcie wygrywa wcześniejsza akcja.",
   "shortcuts_dialog.section.builtin": "Stałe skróty okien",
   "shortcuts_dialog.note.builtin": "Wbudowane w kod, poza settings.json. W pozostałych standardowych oknach Enter uruchamia przycisk domyślny, a Esc anuluje lub zamyka.",
   "shortcuts_dialog.nav.quit": "Zamknij aplikację",

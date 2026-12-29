@@ -334,7 +334,7 @@
   "shortcuts_dialog.section.file_dialog": "Copy / Move and Open / Browse dialogs",
   "shortcuts_dialog.note.file_dialog": "Shared file-dialog bindings; the dialog names in parentheses show where each action applies.",
   "shortcuts_dialog.section.quick_tags": "Quick tags",
-  "shortcuts_dialog.note.quick_tags": "Checked after the shortcuts above: if a key is already used by an earlier action, that action wins.",
+  "shortcuts_dialog.note.quick_tags": "No built-in quick tags are defined. Add your own under \"quick_tags\" in settings.json, e.g. \"1\": \"My tag\". Keys are checked after the shortcuts above, so an earlier action wins on a conflict.",
   "shortcuts_dialog.section.builtin": "Fixed dialog shortcuts",
   "shortcuts_dialog.note.builtin": "Built into the code, not stored in settings.json. In other standard dialogs Enter activates the default button and Esc cancels/closes.",
   "shortcuts_dialog.nav.quit": "Quit application",

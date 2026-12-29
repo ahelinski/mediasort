@@ -147,10 +147,12 @@ DEFAULT_SETTINGS = {
     "last_used_location": None,
     "image_extensions": [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tif", ".tiff"],
     "video_extensions": [".mp4", ".avi", ".mkv", ".mov", ".webm", ".m4v", ".wmv", ".flv"],
-    # Quick-assign tags: keyboard key -> tag name (e.g. "1": "TEST_1").
+    # Quick-assign tags: keyboard key -> tag name (e.g. {"1": "My tag"}).
     # Pressing the key assigns that tag to the current file (see
-    # MainWindow._handle_key_press).
-    "quick_tags": {"1": "Rating 1", "2": "Rating 2", "3": "Rating 3", "4": "Rating 4", "5": "Rating 5"}
+    # MainWindow._handle_key_press). Empty by default - no auto tags are
+    # imposed; users add their own entries here. The F1 shortcut reference
+    # shows the configured entries and an example of this notation.
+    "quick_tags": {}
 }
 
 

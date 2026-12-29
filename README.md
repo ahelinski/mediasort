@@ -803,6 +803,29 @@ above).
 Example: to make quitting work under both `Esc` and `Q`, just set
 `"quit": ["Escape", "Q"]`.
 
+### Quick tags (auto-tags)
+
+Quick tags are **user-defined — none are configured by default** (no tag
+name is imposed). Add a key-to-tag mapping under `"quick_tags"` in
+`settings.json`, for example:
+
+```json
+"quick_tags": {
+  "1": "My tag",
+  "F2": "Another tag"
+}
+```
+
+Pressing the key assigns the tag on its right to the current file. The F1
+shortcut reference lists exactly the entries from your settings file
+(Source: File) and shows an example of this notation when the list is empty.
+A quick-tag key is checked after the other shortcuts, so if a key is already
+used by an earlier action, that action takes precedence.
+
+Earlier versions wrote `Rating 1` … `Rating 5` into `quick_tags` by default.
+Those entries are no longer added automatically. If they already exist in
+your settings file, they are ordinary user entries — remove them if unwanted.
+
 You can also change the list of extensions treated as photos/videos
 (`image_extensions`, `video_extensions`), the history limit
 (`history_max_size`) and the subfolder search depth in the Open/Browse

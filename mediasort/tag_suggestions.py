@@ -15,7 +15,7 @@ The popup is driven by ``textEdited`` only - i.e. real typing - so
 programmatic fills (choosing from the "recently used" lists, clearing the
 field after an assignment, etc.) never trigger suggestions.
 """
-from PySide6.QtCore import Qt, QEvent, QPoint, QObject
+from PySide6.QtCore import Qt, QEvent, QPoint, QObject, Signal
 from PySide6.QtWidgets import QListWidget, QListWidgetItem
 
 from . import tag_hierarchy
@@ -24,6 +24,10 @@ from . import tag_hierarchy
 class TagSuggestionBox(QObject):
     """Attach a tag-suggestion popup to one ``line_edit``.
 
+    ``suggestionAccepted`` is emitted when a suggestion is clicked with the
+    mouse.  Keyboard confirmation remains the field's own Enter action, so
+    existing dialogs keep working exactly as before.
+
     ``tag_names`` is a zero-argument callable returning the current list
     of existing tag names (typically ``tags_db.all_tags``). It is queried
     on every typed edit, so newly created tags appear immediately.
@@ -31,6 +35,8 @@ class TagSuggestionBox(QObject):
     The popup is a child of ``parent`` (the dialog) and is shown directly
     below the line edit, reusing the dialog's dark list styling.
     """
+
+    suggestionAccepted = Signal(str)
 
     MIN_CHARS = 2          # suggestions start after the 2nd character
     MAX_VISIBLE = 8        # popup rows before a scrollbar appears
@@ -136,6 +142,7 @@ class TagSuggestionBox(QObject):
             self._index = self._items.index(name)
         self._apply(name)
         self.hide()
+        self.suggestionAccepted.emit(name)
 
     def hide(self):
         """Hide the popup and forget any walked position / suggestions."""

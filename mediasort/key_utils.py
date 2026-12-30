@@ -18,7 +18,9 @@ For backward compatibility, a bare string (instead of a list containing
 one string) is also accepted everywhere a trigger list is expected.
 """
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QKeyEvent, QMouseEvent, QWheelEvent
+from PySide6.QtGui import (
+    QKeyEvent, QKeySequence, QMouseEvent, QShortcut, QWheelEvent,
+)
 
 _MODIFIER_KEYS = (
     Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta, Qt.Key_AltGr
@@ -186,3 +188,37 @@ def shortcut_label(triggers, default=None) -> str:
     except (TypeError, ValueError):
         pass
     return trigger
+
+
+def install_shortcuts(parent, triggers, callback,
+                      context=Qt.WindowShortcut):
+    """Create QShortcut objects for the keyboard triggers of an action.
+
+    Unlike matches_any(), these are handled by Qt before the focused widget
+    receives the key, so the action works independent of the focused control.
+    The default context is window-wide; callers that only own a subtree of
+    focus can pass Qt.WidgetWithChildrenShortcut.  Mouse/wheel triggers are
+    skipped because QShortcut only supports keyboard sequences.
+    """
+    if not triggers:
+        return []
+    if isinstance(triggers, str):
+        triggers = [triggers]
+    shortcuts = []
+    seen = set()
+    for trigger in triggers:
+        trigger = str(trigger).strip()
+        if not trigger or trigger in seen:
+            continue
+        seen.add(trigger)
+        if _is_mouse_trigger(trigger) or _is_mouse_wheel(trigger):
+            continue
+        sequence = QKeySequence(trigger)
+        if sequence.isEmpty():
+            continue
+        shortcut = QShortcut(sequence, parent)
+        shortcut.setContext(context)
+        shortcut.setAutoRepeat(False)
+        shortcut.activated.connect(callback)
+        shortcuts.append(shortcut)
+    return shortcuts

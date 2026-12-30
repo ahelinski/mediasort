@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QEvent
 from PySide6.QtGui import QKeyEvent, QMouseEvent
 
-from .key_utils import matches_any, shortcut_label
+from .key_utils import install_shortcuts, matches_any, shortcut_label
 from .file_scanner import scan_media
 from .folder_list import FolderListController
 from .i18n import tr
@@ -83,6 +83,18 @@ class FileOperationDialog(QDialog):
         self._shortcuts = self._shortcut_labels()
 
         self._build_ui()
+
+        # Force Apply: window-wide shortcut (not focus-dependent).  It runs
+        # whichever action (copy/move) the dialog was opened for.  The
+        # existing focus-aware confirm_action path remains as a fallback for
+        # mouse triggers and contexts where Qt did not activate the shortcut.
+        self._force_apply_shortcuts = install_shortcuts(
+            self,
+            settings.get("file_dialog", default={}).get(
+                "confirm_action", ["Ctrl+Return"]
+            ),
+            self._perform_default_action,
+        )
 
         # Shared folder-list browsing (Relative / History / Favourites).
         self.folder_list_ctrl = FolderListController(

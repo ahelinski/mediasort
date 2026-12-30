@@ -566,6 +566,18 @@ class TagsDatabase:
         cur = self.conn.execute("SELECT name FROM tags ORDER BY name COLLATE NOCASE ASC")
         return [r["name"] for r in cur.fetchall()]
 
+    def all_files(self):
+        """Return every distinct file path with at least one tag entry.
+
+        Paths are sorted; the list is the source for the Browse panel's
+        "Any" folder choice, which deliberately does not scan the disk.
+        """
+        cur = self.conn.execute(
+            "SELECT DISTINCT file_path FROM tag_assignments "
+            "ORDER BY file_path ASC"
+        )
+        return [r["file_path"] for r in cur.fetchall()]
+
     def files_for_tag(self, name):
         """Return the sorted list of DISTINCT file paths carrying `name` or
         any tag below it, anywhere (whole-file or any timestamp) - each

@@ -314,8 +314,9 @@ the third action, "Open") has been moved into a separate Open/Browse dialog
   default action (copy/move) in Relative mode, use `Ctrl+Enter`.
 - **In History/Favourites modes** (where there is no subfolder navigation):
   `Enter` normally runs the default action, as before.
-- `Ctrl+Enter` — always runs the default action (copy/move), regardless of
-  the mode.
+- `Ctrl+Enter` — **Force Apply**: always runs the default action (copy/move),
+  regardless of the mode or which control has focus. This is the same
+  `confirm_action` binding used by the Browse panel's Apply.
 - `Alt+C` — forces **copying**, regardless of the default action the dialog
   was opened with.
 - `Alt+M` — forces **moving**, analogously.
@@ -565,26 +566,29 @@ them.
   tag moves playback to the assigned second. Each chip shows the tag name and
   its score (`Tag | 2 | 00:30`). While the mouse is over a tag, only that
   tag gets a floating action strip with **`−`**, **`+`** and a **pencil**
-  (opening the same tag editor); the strip lies **over the label**, aligned
-  so the pencil's right edge matches the label's right edge. The row layout
-  does not change and no tag moves. The active tag's hover area covers its
-  label and the visible buttons; for a short label the strip extends left
-  and can briefly cover part of a neighbouring tag, but the cursor is still
-  considered over the active tag until it leaves the label and buttons. A
-  chip whose score is below the minimum set in the Open/Browse dialog is
-  dimmed and skipped by the `E`/`Q` navigation. When more timestamp tags
-  exist than fit on screen (`max_visible_timestamp_tags`, default 20), a
+  (opening the same tag editor) after a **250 ms hover delay**. The strip
+  appears **below the label**, with its last button's right edge aligned to
+  the label's right edge. The row layout does not change and no tag moves.
+  Only **one tag at a time** shows a strip. Once the strip is visible, the
+  tag label stays **highlighted** and active while the pointer is anywhere
+  in the bounding rectangle of the whole label and all its buttons; leaving
+  that rectangle removes both the highlight and the strip immediately.
+  Clicking **`−`** or **`+`** does not close the strip: the score updates and
+  the strip stays open (under the same cursor position), so several points
+  can be added or removed in a row. For a short label the strip can extend
+  left under a neighbour; the active tag still wins while the pointer is
+  inside that rectangle. A chip whose score is below the minimum set in the
+  Open/Browse dialog is dimmed and skipped by the `E`/`Q` navigation. When more timestamp
+  tags exist than fit on screen (`max_visible_timestamp_tags`, default 20), a
   **`...`** marker above/below the chips - shifted inwards from the right
   edge by about five characters - shows that more tags wait in that
-  direction. Only **one tag at a time** shows its strip: moving to another
-  tag switches immediately, and leaving all labels/strips hides the strip
-  after 250 ms.
+  direction.
 - **Whole-file tags** are shown in the same top-right corner too, **above**
   the timestamp chips (on photos and videos alike). They have the same
   look - `Name` / `Name | 2` with `−` / `+` score buttons and the same
   **pencil** button revealed on mouse-over; only the hovered tag shows its
-  strip, laid over its label. Their name does nothing when clicked (there is
-  no moment to seek to). They are laid out in a small grid: at most
+  strip, below its label. Their name does nothing when clicked (there is no
+  moment to seek to). They are laid out in a small grid: at most
   `whole_file_tags_per_row` chips in each of at most `whole_file_tags_rows`
   rows (both default 4); further tags are summarised by a `+N` marker. They
   never count towards
@@ -755,9 +759,12 @@ a photo and back, even when the arrows are busy seeking.
     "quit": ["Escape"],
     "next": ["Right", "PgDown"],
     "prev": ["Left", "PgUp"],
+    "next_section": ["Ctrl+Tab"],
+    "previous_section": ["Ctrl+Shift+Tab"],
     "show_copy_dialog": ["C"],
     "show_move_dialog": ["M"],
     "show_browse_dialog": ["O"],
+    "show_browse_panel": ["B"],
     "toggle_select": ["/"],
     "trash_file": ["Delete"],
     "toggle_filter": ["F"],
@@ -799,6 +806,64 @@ Note: the "browse by tag" mode (`Alt+T`) has even higher priority than the
 video context — while it is active, `→`/`←` always move between tag
 occurrences, even while watching a video (see the Tag library section
 above).
+
+The non-modal **Browse panel** (`show_browse_panel`, default `B`) is a
+separate tool window at the left edge of the screen. While it has focus it
+owns the keyboard: its text fields accept normal typing (so pressing `B`
+there types a letter instead of hiding the panel), its folder list uses the
+`file_dialog` bindings for folder modes (`R`/`H`/`F` by default), favourites
+(`Ctrl+D`), path editing (`F2`) and cancel (`Esc`); the main-window
+shortcuts above are not triggered until focus returns to the main window.
+The generic actions `next_section` / `previous_section` (defaults
+`Ctrl+Tab` / `Ctrl+Shift+Tab`) cycle through the panel's sections while the
+panel has focus; the new section gets its usual initial focus. With focus in
+the main window those actions are inert and the normal `next`/`prev`
+bindings apply — so the same physical key can move between files in the main
+window and between sections in the panel.
+Clicking **Browse** moves focus to the folder list at once. With that list
+focused, `Left`/`Right` step through the Relative/Favourites/History tabs
+(without wrapping) while `Up`/`Down` select folders, `Enter` descends and
+`Backspace` goes up in Relative mode. `B` — or the configured cancel key
+(`Esc` by default) — hides the panel. Opening a section puts focus on its
+main control: Folder on the selected Current/Any/Browse button, Tag on the
+tag field, Filter on its first checkbox and Sort By on its first radio
+button (focused without changing the selected sort option). With Tag
+active, the edit-location binding (`F2` by default)
+returns to the tag field and selects its text; it uses the same
+`file_dialog.edit_location` setting, without a separate shortcut entry.
+
+In the **Tag** section, typing offers the existing tag paths (including
+parent paths). `Enter` or a suggestion adds the tag, clears the field and
+keeps the focus there; duplicates are ignored and an unknown entry stays in
+the field. Selected tags can be removed one by one or with "Clear all tags".
+**OR** matches files carrying any selected tag; **AND** requires all of them.
+A selected parent tag matches its whole subtree.
+
+**Force Apply** (`Ctrl+Enter`, the shared `file_dialog.confirm_action`
+binding) applies the panel settings from any focused control, including the
+tag and path fields and their suggestion popup. The same action runs the
+default copy/move operation in the Copy/Move dialog.
+
+The **Filter** section has mutually exclusive **Skip Images** / **Skip
+Videos** switches, **Skip tags with score below** (input default `0`) and
+**Skip not selected**. The score option is enabled only while at least one
+tag is selected: each selected tag counts for a file only when it has an
+occurrence at or above the threshold, and the OR/AND rule then applies. The
+same threshold also dims/skips low-scored tags over the video. **Skip not
+selected** is available only with Folder Current/Any and at least one
+selected file; toggling the selection in the main window updates its state
+live. The collapsed title lists the active filters; options that lose their
+precondition are disabled and cleared.
+
+**Sort By** offers File name, File size (largest first) and Tag score
+(highest selected-tag score first; available only with tags and falling back
+to File name when the tags disappear). **Jump to matching timestamp tags**
+is enabled with tags and defaults to on when it becomes available: a video
+starts at the first matching timestamp of any selected tag (a timestamp wins
+over a whole-file entry of the same tag), and `E`/`Q` navigate only those
+selected tags, still honoring the score threshold when it is active. File
+navigation is unchanged and the OR/AND choice continues to affect only file
+selection.
 
 Example: to make quitting work under both `Esc` and `Q`, just set
 `"quit": ["Escape", "Q"]`.
@@ -869,9 +934,12 @@ MediaSort/
     ├── tag_hierarchy.py            # branching tags: paths, subtree lookups, per-level suggestions
     ├── tag_assign_dialog.py        # tag assignment dialog (Ctrl+T)
     ├── tag_suggestions.py          # tag autocomplete popup for the tagging dialogs
+    ├── tag_selector.py             # reusable multi-tag selector (field, list, OR/AND)
     ├── tag_management_dialog.py    # Manage File Tags (T): rows with icons, edit form
     ├── tag_browse_dialog.py        # browsing files by tag (Alt+T)
     ├── db_management_dialog.py     # database tools: compact, CSV, folder export/import (F10)
+    ├── browse_query.py             # folder/DB queries, tag filtering and sorting
+    ├── browse_panel.py             # non-modal Browse panel (B): accordion + sections
     ├── shortcuts_dialog.py         # keyboard-shortcut reference window (F1)
     ├── folder_export.py            # export/import a whole folder's tag data (relative paths)
     ├── manage_tags_dialog.py       # Manage All Tags (F9): browse/delete/merge + Play-Pause

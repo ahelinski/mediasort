@@ -31,7 +31,9 @@ _SOURCE_BUILTIN = "builtin"
 
 _NAV_ACTIONS = (
     "quit", "next", "prev",
+    "next_section", "previous_section",
     "show_copy_dialog", "show_move_dialog", "show_browse_dialog",
+    "show_browse_panel",
     "toggle_select", "trash_file", "toggle_filter",
     "show_tag_selected_dialog", "show_manage_tags_dialog",
     "show_manage_all_tags_dialog", "show_browse_tag_dialog",

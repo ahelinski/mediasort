@@ -161,10 +161,29 @@ class FolderListController:
         self.reload()
         return True
 
-    def set_mode(self, mode):
+    def go_up(self, current_path=None):
+        """Backspace in relative mode: target the parent of `current_path`
+        (or of the current context when no path is supplied).  Returns True
+        when the view actually moved."""
+        if self.mode != "relative":
+            return False
+        try:
+            current = Path(current_path or self._current_dir).expanduser().resolve()
+        except OSError:
+            return False
+        parent = current.parent
+        if parent == current:
+            return False
+        self._current_dir = str(parent)
+        self._relative_dir = str(parent.parent)
+        self.reload()
+        return True
+
+    def set_mode(self, mode, persist=True):
         if mode == self.mode:
             return False
         self.mode = mode
-        self.settings.set_last_dialog_mode(mode)
+        if persist:
+            self.settings.set_last_dialog_mode(mode)
         self.reload()
         return True

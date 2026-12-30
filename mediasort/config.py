@@ -33,9 +33,15 @@ DEFAULT_SETTINGS = {
         "quit": ["Escape"],
         "next": ["Right", "PgDown", "MouseWheelUp", "MouseForward"],
         "prev": ["Left", "PgUp", "MouseWheelDown", "MouseBack"],
+        # Section navigation inside the focused sectioned view (currently
+        # the Browse panel).  The main window does not consume these; in the
+        # main window the regular next/prev bindings stay in charge.
+        "next_section": ["Ctrl+Tab"],
+        "previous_section": ["Ctrl+Shift+Tab"],
         "show_copy_dialog": ["C"],
         "show_move_dialog": ["M"],
         "show_browse_dialog": ["O"],
+        "show_browse_panel": ["B"],
         "toggle_select": ["/", "MouseMiddle"],
         "trash_file": ["Delete"],
         "toggle_filter": ["F"],

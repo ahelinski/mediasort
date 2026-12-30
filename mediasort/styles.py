@@ -248,6 +248,10 @@ def _ts_link_style(bold=False, color=None):
         f"font-size: {FONT_SIZE_SMALL}px; {weight}padding: 2px 8px; "
         f"border-radius: 3px; }}",
         f"QPushButton:hover {{ background-color: {COLOR_ACCENT_TRANSLUCENT}; }}",
+        # Keeps the label highlighted while its action strip is open, even
+        # when the pointer is over the buttons below it.
+        f'QPushButton[tag_hover_active="true"] '
+        f'{{ background-color: {COLOR_ACCENT_TRANSLUCENT}; }}',
     ])
 
 
@@ -269,11 +273,11 @@ SCORE_BUTTON = " ".join([
     f"QPushButton:disabled {{ color: {COLOR_TEXT_DISABLED}; }}",
 ])
 
-# Action strip overlaid on the label of the hovered tag: minus, plus and
-# pencil. It is parented outside the tag row, so showing it never changes
-# the row layout. The opaque background masks the label text underneath;
-# the strip has no outer margin/border so its right edge (and the right edge
-# of the last button) can align with the tag label's right edge.
+# Action strip shown below the hovered tag: minus, plus and pencil. It is
+# parented outside the tag row, so showing it never changes the row layout.
+# The opaque background masks any content underneath; the strip has no outer
+# margin/border so its right edge (and the right edge of the last button)
+# aligns with the tag label's right edge.
 TAG_ACTION_BAR = " ".join([
     f"QFrame#hoverTagActions {{ background-color: {COLOR_BG}; "
     "border-radius: 3px; }",
@@ -340,3 +344,64 @@ PROGRESS = " ".join([
 
 # Fully transparent background (timestamp-tag overlay container).
 TRANSPARENT = "background: transparent;"
+
+# ---------------------------------------------------------------------------
+# Browse panel (non-modal panel at the left edge of the main window)
+# ---------------------------------------------------------------------------
+BROWSE_PANEL = " ".join([
+    f"QWidget#browsePanel {{ background-color: {COLOR_BG}; "
+    f"border: 1px solid {COLOR_BORDER}; }}",
+    f"QScrollArea#browseSections {{ background-color: {COLOR_BG}; border: none; }}",
+    f"QScrollArea#browseSections > QWidget {{ background-color: {COLOR_BG}; }}",
+    f"QWidget#browseSectionsContent {{ background-color: {COLOR_BG}; }}",
+    f"QFrame#browseSection {{ background-color: {COLOR_BG}; "
+    f"border: none; border-bottom: 1px solid {COLOR_BORDER}; }}",
+    # Accordion headers.  Expanded = checked: the active section is the only
+    # one with a body; its title is plain, the collapsed ones carry their
+    # summary ("Folder: Current", "Tag: any", ...).
+    f"QPushButton#browseSectionHeader {{ color: {COLOR_TEXT}; "
+    f"background-color: {COLOR_BG}; border: none; border-radius: 0px; "
+    "text-align: left; text-decoration: none; padding: 8px 8px; "
+    "font-weight: bold; }",
+    f"QPushButton#browseSectionHeader:hover {{ "
+    f"background-color: rgba(24, 104, 173, 70); }}",
+    f"QPushButton#browseSectionHeader:checked {{ color: {COLOR_HOVER}; "
+    f"background-color: rgba(24, 104, 173, 45); }}",
+    # Current / Any / Browse: only the background marks the pressed one.
+    f"QPushButton#browseModeButton {{ color: {COLOR_TEXT}; "
+    f"background-color: {COLOR_BG}; border: 1px solid {COLOR_BORDER}; "
+    "border-radius: 3px; padding: 4px 10px; text-decoration: none; }",
+    f"QPushButton#browseModeButton:hover {{ "
+    f"border-color: {COLOR_BORDER_ACTIVE}; }}",
+    f"QPushButton#browseModeButton:checked {{ "
+    f"background-color: {COLOR_BORDER}; "
+    f"border-color: {COLOR_BORDER_ACTIVE}; color: {COLOR_TEXT}; }}",
+    # Folder-list mode tabs.
+    "QTabBar#browseFolderTabs { background: transparent; }",
+    f"QTabBar#browseFolderTabs::tab {{ color: {COLOR_TEXT}; "
+    f"background-color: {COLOR_BG}; border: 1px solid {COLOR_BORDER}; "
+    "padding: 3px 8px; }",
+    f"QTabBar#browseFolderTabs::tab:selected {{ "
+    f"background-color: {COLOR_BORDER}; "
+    f"border-color: {COLOR_BORDER_ACTIVE}; }}",
+    f"QTabBar#browseFolderTabs::tab:hover {{ "
+    f"border-color: {COLOR_BORDER_ACTIVE}; }}",
+    # Fixed footer with Apply / Hide.
+    f"QFrame#browseFooter {{ background-color: {COLOR_BG}; "
+    f"border: none; border-top: 1px solid {COLOR_BORDER}; }}",
+    "QPushButton#browseApplyButton, QPushButton#browseHideButton { "
+    "text-decoration: none; }",
+    # Dark scrollbar for the section area.
+    f"QScrollArea#browseSections QScrollBar:vertical {{ "
+    f"background-color: {COLOR_BG}; width: 10px; margin: 0px; "
+    "border: none; }",
+    f"QScrollArea#browseSections QScrollBar::handle:vertical {{ "
+    f"background-color: {COLOR_BORDER}; min-height: 24px; "
+    "border-radius: 4px; }",
+    "QScrollArea#browseSections QScrollBar::add-line:vertical, "
+    "QScrollArea#browseSections QScrollBar::sub-line:vertical { "
+    "height: 0px; }",
+    "QScrollArea#browseSections QScrollBar::add-page:vertical, "
+    "QScrollArea#browseSections QScrollBar::sub-page:vertical { "
+    "background: transparent; }",
+])

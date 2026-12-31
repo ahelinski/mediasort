@@ -1,4 +1,7 @@
-"""Manage File Tags window (default key: T).
+"""Legacy Manage File Tags dialog (formerly default key: T).
+
+The T key now opens the non-modal File Info Panel; this modal dialog is
+kept until that panel is accepted.
 
 Shows and edits the tags of the CURRENT file: a text field for typing a
 tag, the list of recently used tags (arrow-key navigable - selecting one

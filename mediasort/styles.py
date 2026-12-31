@@ -405,3 +405,39 @@ BROWSE_PANEL = " ".join([
     "QScrollArea#browseSections QScrollBar::sub-page:vertical { "
     "background: transparent; }",
 ])
+
+# ---------------------------------------------------------------------------
+# File Info Panel (non-modal panel at the right edge of the main window)
+# ---------------------------------------------------------------------------
+FILE_INFO_PANEL = " ".join([
+    f"QWidget#fileInfoPanel {{ background-color: {COLOR_BG}; "
+    f"border: 1px solid {COLOR_BORDER}; }}",
+    f"QScrollArea#fileInfoScroll {{ background-color: {COLOR_BG}; "
+    "border: none; }",
+    f"QScrollArea#fileInfoScroll > QWidget {{ background-color: {COLOR_BG}; }}",
+    f"QWidget#fileInfoContent {{ background-color: {COLOR_BG}; }}",
+    f"QFrame#fileInfoFooter {{ background-color: {COLOR_BG}; "
+    f"border: none; border-top: 1px solid {COLOR_BORDER}; }}",
+    # Group boxes normally drop the border of lists inside them; the tag
+    # lists are the main content here, so keep their frame.
+    f"QGroupBox#fileInfoTagsGroup QListWidget {{ "
+    f"background-color: {COLOR_BG}; border: 1px solid {COLOR_BORDER}; "
+    "border-radius: 3px; }",
+    f"QGroupBox#fileInfoTagsGroup QListWidget:focus {{ "
+    f"border-color: {COLOR_BORDER_ACTIVE}; }}",
+    # Real push buttons in this panel should not inherit the underlined
+    # link look of the generic dialog stylesheet.
+    "QWidget#fileInfoPanel QPushButton { text-decoration: none; }",
+    f"QScrollArea#fileInfoScroll QScrollBar:vertical {{ "
+    f"background-color: {COLOR_BG}; width: 10px; margin: 0px; "
+    "border: none; }",
+    f"QScrollArea#fileInfoScroll QScrollBar::handle:vertical {{ "
+    f"background-color: {COLOR_BORDER}; min-height: 24px; "
+    "border-radius: 4px; }",
+    "QScrollArea#fileInfoScroll QScrollBar::add-line:vertical, "
+    "QScrollArea#fileInfoScroll QScrollBar::sub-line:vertical { "
+    "height: 0px; }",
+    "QScrollArea#fileInfoScroll QScrollBar::add-page:vertical, "
+    "QScrollArea#fileInfoScroll QScrollBar::sub-page:vertical { "
+    "background: transparent; }",
+])

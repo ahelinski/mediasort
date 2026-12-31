@@ -23,6 +23,7 @@ from .video_viewer import VideoViewer
 from .file_operation_dialog import FileOperationDialog
 from .browse_dialog import BrowseDialog
 from .browse_panel import BROWSE_PANEL_WIDTH, BrowsePanel
+from .file_info_panel import FILE_INFO_PANEL_WIDTH, FileInfoPanel
 from .browse_query import (
     filter_media_items_by_tags, media_items_for_mode, sort_media_items,
     tag_scores_for_files, tag_timestamp_starts,
@@ -521,6 +522,8 @@ class MainWindow(QMainWindow):
         self._shortcuts_dialog = None
         # The non-modal Browse panel (B), or None until it is first opened.
         self._browse_panel = None
+        # The non-modal File Info Panel (T), or None until first opened.
+        self._file_info_panel = None
 
         app = QApplication.instance()
         app.installEventFilter(self)
@@ -841,6 +844,7 @@ class MainWindow(QMainWindow):
         self._clear_timestamp_tags()
         self._update_selection_indicator()
         self._refresh_manage_tags_window()
+        self._refresh_file_info_panel()
 
     def _show_current(self):
         if self.tag_mode_active:
@@ -1055,6 +1059,7 @@ class MainWindow(QMainWindow):
         Whole-file tags are shown for photos and videos alike - above the
         timestamp chips; they do not count towards the timestamp window
         limit."""
+        self._refresh_file_info_panel()
         path = self.current_path()
         if not path:
             self._clear_timestamp_tags()
@@ -1925,13 +1930,16 @@ class MainWindow(QMainWindow):
         panel = getattr(self, "_browse_panel", None)
         if panel is not None and panel.isVisible():
             self._position_browse_panel(panel)
+        info_panel = getattr(self, "_file_info_panel", None)
+        if info_panel is not None and info_panel.isVisible():
+            self._position_file_info_panel(info_panel)
 
     # ------------------------------------------------------------------
     # Global input handling (installed as an application-wide event filter
     # so keyboard and mouse bindings work regardless of which media-viewer
     # child widget receives the event).  Mouse/wheel bindings are limited to
     # events that physically target this window; keyboard bindings stay
-    # global except while the Browse panel owns the focus.
+    # global except while a side panel owns the focus.
     # ------------------------------------------------------------------
     def _event_global_position(self, event):
         """Global cursor position of a mouse or wheel event."""
@@ -1962,30 +1970,32 @@ class MainWindow(QMainWindow):
         window = self.windowHandle()
         return window is not None and obj is window
 
-    def _is_browse_panel_key_event(self, obj, event):
-        """Whether a keyboard event belongs to the non-modal Browse panel.
+    def _is_side_panel_key_event(self, obj, event):
+        """Whether a keyboard event belongs to a non-modal side panel.
 
-        The panel is a separate window, but MainWindow's application-wide
-        event filter still sees its events.  They must not trigger media
-        keyboard actions (the panel can have the focus while a video is
-        showing).  Mouse/wheel events are scoped separately by
-        _is_main_window_mouse_event().
+        The Browse panel and the File Info Panel are separate windows, but
+        MainWindow's application-wide event filter still sees their events.
+        They must not trigger media keyboard actions (a panel can have the
+        focus while a video is showing).  Mouse/wheel events are scoped
+        separately by _is_main_window_mouse_event().
         """
         if event.type() not in (QEvent.KeyPress, QEvent.KeyRelease):
             return False
-        panel = getattr(self, "_browse_panel", None)
-        if panel is None or not panel.isVisible():
-            return False
-        if isinstance(obj, QWidget) and (
-                obj is panel or panel.isAncestorOf(obj)):
-            return True
         focus = QApplication.focusWidget()
-        return focus is not None and (
-            focus is panel or panel.isAncestorOf(focus)
-        )
+        for attribute in ("_browse_panel", "_file_info_panel"):
+            panel = getattr(self, attribute, None)
+            if panel is None or not panel.isVisible():
+                continue
+            if isinstance(obj, QWidget) and (
+                    obj is panel or panel.isAncestorOf(obj)):
+                return True
+            if focus is not None and (
+                    focus is panel or panel.isAncestorOf(focus)):
+                return True
+        return False
 
     def eventFilter(self, obj, event):
-        if self._is_browse_panel_key_event(obj, event):
+        if self._is_side_panel_key_event(obj, event):
             # Keep the video's CTRL-zoom state from sticking when the key is
             # released while the panel owns the keyboard.
             if (event.type() == QEvent.KeyRelease
@@ -2001,7 +2011,7 @@ class MainWindow(QMainWindow):
         elif event.type() == QEvent.MouseButtonPress and isinstance(event, QMouseEvent):
             # if self._handle_active_dialog_input(event, obj):
             #     return True
-            # A click in the Browse panel, a dialog or a pop-up menu belongs
+            # A click in a side panel, a dialog or a pop-up menu belongs
             # to that window, never to the media bindings of this one.
             if not self._is_main_window_mouse_event(obj, event):
                 return super().eventFilter(obj, event)
@@ -2255,7 +2265,7 @@ class MainWindow(QMainWindow):
             self._open_tag_assign_dialog()
             return True
         if matches_any(event, nav_keys.get("show_manage_tags_dialog", ["T"])):
-            self._open_tag_management_dialog()
+            self._toggle_file_info_panel()
             return True
         if matches_any(event, nav_keys.get("show_manage_all_tags_dialog", ["F9"])):
             self._toggle_manage_all_tags_window()
@@ -2380,17 +2390,23 @@ class MainWindow(QMainWindow):
     # Move to trash (Delete) - current file, selection, or its complement
     # ------------------------------------------------------------------
     @_pause_video_while_open
-    def _open_trash_dialog(self):
-        """Delete key: ask what should go to the system trash, then do it.
+    def _open_trash_dialog(self, current_only=False):
+        """Delete key / File Info Panel: ask what should go to the system
+        trash, then do it.
 
-        Without a selection the question is simply about the current file;
-        with one, the selection, the files outside it (inside the list
-        being browsed) or just the current file can be trashed."""
+        Without a selection (or with ``current_only``) the question is
+        simply about the current file; with a selection, the selection, the
+        files outside it (inside the list being browsed) or just the current
+        file can be trashed."""
         current = self.current_path()
         if not current:
             return
-        selected = [p for p, _kind in self.media_items if p in self.selected_paths]
-        unselected = [p for p, _kind in self.media_items if p not in self.selected_paths]
+        if current_only:
+            selected = []
+            unselected = []
+        else:
+            selected = [p for p, _kind in self.media_items if p in self.selected_paths]
+            unselected = [p for p, _kind in self.media_items if p not in self.selected_paths]
 
         self._dialog_open = True
         dialog = TrashConfirmDialog(
@@ -2409,7 +2425,9 @@ class MainWindow(QMainWindow):
         if choice is None:
             self._update_selection_indicator()
             return
-        if choice == TRASH_SELECTED:
+        if current_only:
+            paths = [current]
+        elif choice == TRASH_SELECTED:
             paths = selected
         elif choice == TRASH_UNSELECTED:
             paths = unselected
@@ -2439,20 +2457,28 @@ class MainWindow(QMainWindow):
             )
 
     @_pause_video_while_open
-    def _open_file_dialog(self, default_action):
+    def _open_file_dialog(self, default_action, current_only=False):
         current = self.current_path()
         if not current:
             return
+        if current_only:
+            media_items = [(current, self.current_kind())]
+            selected_paths = set()
+        else:
+            media_items = self.media_items
+            selected_paths = self.selected_paths
         self._dialog_open = True
         dialog = FileOperationDialog(
             current_file=current,
             settings=self.settings,
             default_action=default_action,
-            media_items=self.media_items,
-            selected_paths=self.selected_paths,
+            media_items=media_items,
+            selected_paths=selected_paths,
             tags_db=self.tags_db,
             parent=self,
         )
+        if current_only:
+            dialog.context_current_radio.setChecked(True)
         self._active_dialog = dialog
         dialog.exec()
         self._dialog_open = False
@@ -2689,6 +2715,123 @@ class MainWindow(QMainWindow):
                 tag_timestamps=dialog.result_tag_timestamps,
             )
 
+    # ------------------------------------------------------------------
+    # File Info Panel (non-modal, T)
+    # ------------------------------------------------------------------
+    def _ensure_file_info_panel(self):
+        panel = self._file_info_panel
+        if panel is None:
+            panel = FileInfoPanel(self.settings, self.tags_db, parent=self)
+            panel.hideRequested.connect(self._hide_file_info_panel)
+            panel.moveRequested.connect(
+                lambda: self._open_file_dialog("move", current_only=True)
+            )
+            panel.copyRequested.connect(
+                lambda: self._open_file_dialog("copy", current_only=True)
+            )
+            panel.deleteRequested.connect(
+                lambda: self._open_trash_dialog(current_only=True)
+            )
+            panel.addTagRequested.connect(self._on_file_info_add_tag)
+            panel.removeTagRequested.connect(self._on_file_info_remove_tag)
+            panel.changeScoreRequested.connect(
+                self._on_file_info_change_score
+            )
+            panel.editTagRequested.connect(self._edit_overlay_tag)
+            panel.seekRequested.connect(self.video_viewer.go_to_timestamp)
+            self.video_viewer.player.positionChanged.connect(
+                panel.set_playback_ms
+            )
+            self._file_info_panel = panel
+        return panel
+
+    def _position_file_info_panel(self, panel):
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        available = screen.availableGeometry()
+        panel.setGeometry(
+            available.x() + available.width() - FILE_INFO_PANEL_WIDTH,
+            available.y(),
+            FILE_INFO_PANEL_WIDTH,
+            max(1, available.height()),
+        )
+
+    def _show_file_info_panel(self):
+        current = self.current_path()
+        if not current:
+            return
+        panel = self._ensure_file_info_panel()
+        panel.set_current_file(current, self.current_kind())
+        self._position_file_info_panel(panel)
+        panel.show()
+        # set_current_file resets the playback second when the file changed;
+        # refresh the highlight once the panel is visible again.
+        panel.set_playback_ms(self.video_viewer.player.position())
+        panel.raise_()
+        panel.activateWindow()
+        panel.focus_primary()
+
+    def _hide_file_info_panel(self):
+        panel = self._file_info_panel
+        if panel is not None:
+            panel.hide()
+        self.activateWindow()
+        self.setFocus(Qt.OtherFocusReason)
+
+    def _toggle_file_info_panel(self):
+        panel = self._file_info_panel
+        if panel is not None and panel.isVisible():
+            self._hide_file_info_panel()
+        else:
+            self._show_file_info_panel()
+
+    def _refresh_file_info_panel(self, force=False):
+        panel = getattr(self, "_file_info_panel", None)
+        if panel is None:
+            return
+        if not force and not panel.isVisible():
+            return
+        panel.set_current_file(self.current_path(), self.current_kind())
+        panel.set_playback_ms(self.video_viewer.player.position())
+
+    def _on_file_info_add_tag(self, name, as_timestamp):
+        path = self.current_path()
+        if not path:
+            return
+        normalized = self.tags_db.normalize_tag(name)
+        if not normalized:
+            return
+        if as_timestamp:
+            if self.current_kind() != "video":
+                return
+            timestamp_sec = max(
+                int(self.video_viewer.player.position()) // 1000, 0
+            )
+            self.tags_db.assign_tag(
+                normalized, path, timestamp_sec=timestamp_sec
+            )
+        else:
+            self.tags_db.assign_tag(normalized, path)
+        self._update_timestamp_tags()
+
+    def _on_file_info_remove_tag(self, name, timestamp_sec):
+        path = self.current_path()
+        if not path:
+            return
+        self.tags_db.remove_tag(name, path, timestamp_sec=timestamp_sec)
+        self._update_timestamp_tags()
+
+    def _on_file_info_change_score(self, name, timestamp_sec, delta):
+        path = self.current_path()
+        if not path:
+            return
+        if self.tags_db.change_score(
+                name, path, timestamp_sec, delta
+        ) is None:
+            return
+        self._update_timestamp_tags()
+
 
     # ------------------------------------------------------------------
     # Tags Library
@@ -2711,13 +2854,18 @@ class MainWindow(QMainWindow):
         dialog.exec()
         self._dialog_open = False
         self._active_dialog = None
+        if dialog.assigned:
+            self._update_timestamp_tags()
         self._disable_filter_if_nothing_selected()
         self._update_selection_indicator()
         self._notify_selection_changed()
 
 
     def _open_tag_management_dialog(self):
-        """Open the "Manage File Tags" window (T) for the current file.
+        """Open the legacy "Manage File Tags" window.
+
+        T now opens the non-modal File Info Panel; this modal dialog is kept
+        until the new panel is accepted, but it is no longer bound to a key.
 
         A playing video is paused while the window is open, but the window's
         Play/Pause button can start it again; when the user used that button

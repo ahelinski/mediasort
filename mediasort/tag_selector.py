@@ -1,13 +1,14 @@
-"""Reusable multi-tag selector for the Browse panel.
+"""Reusable tag input/selector.
 
-The widget owns the tag entry field (with suggestions provided by the
-shared :class:`TagSuggestionBox`), the list of selected tags with per-tag
-remove buttons, the "clear all" action and the OR/AND matching mode.
+In the default multi-select mode (used by the Browse panel) the widget owns
+the tag entry field (with suggestions provided by the shared
+:class:`TagSuggestionBox`), the list of selected tags with per-tag remove
+buttons, the "clear all" action and the OR/AND matching mode.
 
-Only tags that exist in the tags database can be selected, including the
-virtual parent paths that carry a whole subtree of tags.  The name is
-normalised and matched case-insensitively, then displayed in the spelling
-used by the database.
+In ``input_only`` mode (used by the File Info Panel) only the entry field
+and its suggestion popup are shown.  No selected-tags list, clear-all button
+or OR/AND controls are part of that layout; Enter and suggestion handling
+are left to the caller, and clicking a suggestion just fills the field.
 """
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
@@ -28,11 +29,13 @@ class TagSelectorComponent(QWidget):
 
     changed = Signal()
 
-    def __init__(self, tags_db, parent=None, show_match_mode=True):
+    def __init__(self, tags_db, parent=None, show_match_mode=True,
+                 input_only=False):
         super().__init__(parent)
         self.tags_db = tags_db
         self._selected = []
-        self._show_match_mode = show_match_mode
+        self._input_only = bool(input_only)
+        self._show_match_mode = bool(show_match_mode) and not self._input_only
         self._build_ui()
         self._suggestions = TagSuggestionBox(
             self.window(), self.line_edit, self._available_tag_names
@@ -40,7 +43,9 @@ class TagSelectorComponent(QWidget):
         self._suggestions.suggestionAccepted.connect(
             self._accept_suggestion
         )
-        self.line_edit.returnPressed.connect(self._accept_typed)
+        # In input-only mode the caller owns Enter (Tag / Timestamp actions).
+        if not self._input_only:
+            self.line_edit.returnPressed.connect(self._accept_typed)
         self._refresh_selected()
 
     # ------------------------------------------------------------------
@@ -56,7 +61,6 @@ class TagSelectorComponent(QWidget):
         self.line_edit.setPlaceholderText(
             tr("browse_panel.tag_entry_placeholder")
         )
-        self.line_edit.setToolTip(tr("browse_panel.tag_entry_tooltip"))
         layout.addWidget(self.line_edit)
 
         self.selected_list = QListWidget(self)
@@ -65,11 +69,17 @@ class TagSelectorComponent(QWidget):
         self.selected_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.selected_list.setMinimumHeight(64)
         self.selected_list.setMaximumHeight(150)
-        layout.addWidget(self.selected_list)
+        if self._input_only:
+            self.selected_list.hide()
+        else:
+            layout.addWidget(self.selected_list)
 
         self.clear_btn = QPushButton(tr("browse_panel.clear_tags"), self)
         self.clear_btn.clicked.connect(self.clear)
-        layout.addWidget(self.clear_btn, 0, Qt.AlignLeft)
+        if self._input_only:
+            self.clear_btn.hide()
+        else:
+            layout.addWidget(self.clear_btn, 0, Qt.AlignLeft)
 
         self.match_widget = QWidget(self)
         match_layout = QHBoxLayout(self.match_widget)
@@ -118,6 +128,11 @@ class TagSelectorComponent(QWidget):
         if select_all:
             self.line_edit.selectAll()
 
+    def clear_input(self):
+        """Clear the entry field and hide its suggestion popup."""
+        self.line_edit.clear()
+        self._suggestions.hide()
+
     def _available_tag_names(self):
         return self.tags_db.tag_paths()
 
@@ -161,6 +176,14 @@ class TagSelectorComponent(QWidget):
         self.focus_input()
 
     def _accept_suggestion(self, name):
+        if self._input_only:
+            # No selection list here: a suggestion only fills the field so
+            # the caller's Enter / button action can use it.
+            self.line_edit.setText(name)
+            self.line_edit.setCursorPosition(len(name))
+            self._suggestions.hide()
+            self.focus_input()
+            return
         canonical = self._canonical_tag(name)
         if canonical is None:
             return

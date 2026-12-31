@@ -1929,30 +1929,63 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Global input handling (installed as an application-wide event filter
     # so keyboard and mouse bindings work regardless of which media-viewer
-    # child widget receives the event).
+    # child widget receives the event).  Mouse/wheel bindings are limited to
+    # events that physically target this window; keyboard bindings stay
+    # global except while the Browse panel owns the focus.
     # ------------------------------------------------------------------
-    def _is_browse_panel_event(self, obj, event):
-        """Whether an event belongs to the non-modal Browse panel.
+    def _event_global_position(self, event):
+        """Global cursor position of a mouse or wheel event."""
+        if hasattr(event, "globalPosition"):
+            return event.globalPosition().toPoint()
+        return event.globalPos()
+
+    def _pointer_widget(self, event):
+        """The widget physically under the cursor for a mouse/wheel event."""
+        return QApplication.widgetAt(self._event_global_position(event))
+
+    def _is_main_window_mouse_event(self, obj, event):
+        """Whether a mouse/wheel event physically targets this window.
+
+        On X11 the application-wide filter sees pointer events on the
+        top-level QWindow before the target QWidget.  The event's ``obj`` is
+        then a QWindow, so checking only QWidget ancestry would miss (for
+        example) the non-modal Browse panel and let MouseLeft pause the
+        video.  Widget-level events trust their receiver, which also keeps
+        synthetic tests independent of the real cursor position; QWindow
+        events use the widget physically under the cursor.
+        """
+        if isinstance(obj, QWidget):
+            return obj.window() is self
+        target = self._pointer_widget(event)
+        if isinstance(target, QWidget):
+            return target.window() is self
+        window = self.windowHandle()
+        return window is not None and obj is window
+
+    def _is_browse_panel_key_event(self, obj, event):
+        """Whether a keyboard event belongs to the non-modal Browse panel.
 
         The panel is a separate window, but MainWindow's application-wide
-        event filter still sees its events.  They must never trigger media
-        actions (the panel can have the focus while a video is showing).
+        event filter still sees its events.  They must not trigger media
+        keyboard actions (the panel can have the focus while a video is
+        showing).  Mouse/wheel events are scoped separately by
+        _is_main_window_mouse_event().
         """
+        if event.type() not in (QEvent.KeyPress, QEvent.KeyRelease):
+            return False
         panel = getattr(self, "_browse_panel", None)
         if panel is None or not panel.isVisible():
             return False
         if isinstance(obj, QWidget) and (
                 obj is panel or panel.isAncestorOf(obj)):
             return True
-        if event.type() in (QEvent.KeyPress, QEvent.KeyRelease):
-            focus = QApplication.focusWidget()
-            if focus is not None and (
-                    focus is panel or panel.isAncestorOf(focus)):
-                return True
-        return False
+        focus = QApplication.focusWidget()
+        return focus is not None and (
+            focus is panel or panel.isAncestorOf(focus)
+        )
 
     def eventFilter(self, obj, event):
-        if self._is_browse_panel_event(obj, event):
+        if self._is_browse_panel_key_event(obj, event):
             # Keep the video's CTRL-zoom state from sticking when the key is
             # released while the panel owns the keyboard.
             if (event.type() == QEvent.KeyRelease
@@ -1968,6 +2001,10 @@ class MainWindow(QMainWindow):
         elif event.type() == QEvent.MouseButtonPress and isinstance(event, QMouseEvent):
             # if self._handle_active_dialog_input(event, obj):
             #     return True
+            # A click in the Browse panel, a dialog or a pop-up menu belongs
+            # to that window, never to the media bindings of this one.
+            if not self._is_main_window_mouse_event(obj, event):
+                return super().eventFilter(obj, event)
             # Timestamp tags are buttons, so let them receive the click
             # before evaluating MouseLeft as the video's pause shortcut.
             if self._is_timestamp_tag_click(obj, event):
@@ -1981,6 +2018,8 @@ class MainWindow(QMainWindow):
             if event.key() == Qt.Key_Control:
                 self.video_viewer.set_ctrl_pressed(False)
         elif event.type() == QEvent.Wheel and isinstance(event, QWheelEvent):
+            if not self._is_main_window_mouse_event(obj, event):
+                return super().eventFilter(obj, event)
             if self._handle_key_press(event):
                 return True
         return super().eventFilter(obj, event)
@@ -2036,11 +2075,7 @@ class MainWindow(QMainWindow):
 
         if event is None:
             return False
-        if hasattr(event, "globalPosition"):
-            global_position = event.globalPosition().toPoint()
-        else:
-            global_position = event.globalPos()
-        target = QApplication.widgetAt(global_position)
+        target = self._pointer_widget(event)
         if self._is_hover_action_widget(target):
             return True
         return (
@@ -2061,10 +2096,7 @@ class MainWindow(QMainWindow):
         # view, its viewport, or another child. Its local coordinates are
         # therefore not reliably viewport coordinates. Convert through the
         # global position before asking the graphics view which item is hit.
-        if hasattr(event, "globalPosition"):
-            global_position = event.globalPosition().toPoint()
-        else:
-            global_position = event.globalPos()
+        global_position = self._event_global_position(event)
         viewport_position = self.video_viewer.viewport().mapFromGlobal(global_position)
         item = self.video_viewer.itemAt(viewport_position)
         while item is not None:

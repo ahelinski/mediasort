@@ -1,16 +1,19 @@
-"""Shared folder-list browsing (Relative / History / Favourites modes)
-used by both the file operation dialog and the browse dialog.
+"""Shared folder-list browsing logic (Relative / History / Favourites modes).
 
-Relative mode lists the subfolders of the PARENT of the dialog's current
+This is the low-level state/behaviour behind ``FolderSelectorComponent``
+(the reusable folder selector used by the Copy/Move dialog and the Browse
+panel).
+
+Relative mode lists the subfolders of the PARENT of the selector's current
 folder - i.e. all folders at the same level as the current folder - and
 auto-selects the current folder itself.  The "..." entry represents the
 folder the user is currently "inside" (selecting it targets that folder);
 Enter on "..." moves one level up, Enter on a folder moves into it.
 
-The controller owns a QListWidget and its mode label.  The host dialog
-creates those widgets, hands them over together with the Settings
-instance, and sets ``on_select`` to a callable that receives the selected
-path (used to fill the dialog's location edit).
+The controller owns a QListWidget; the host creates it, hands it over
+together with the Settings instance, and sets ``on_select`` to a callable
+that receives the selected path (used to fill the selector's location
+edit).
 """
 from pathlib import Path
 
@@ -18,40 +21,28 @@ from PySide6.QtWidgets import QListWidgetItem
 from PySide6.QtCore import Qt
 
 from .file_scanner import list_subfolders
-from .i18n import tr
 
 PARENT_MARK = "..."
 
-_MODE_DISPLAY_KEYS = {
-    "relative": "file_dialog.mode.relative",
-    "history": "file_dialog.mode.history",
-    "favourites": "file_dialog.mode.favourites",
-}
-
 
 class FolderListController:
-    """Owns a folder QListWidget + its mode label and implements the
-    three folder modes.  The host dialog supplies:
+    """Owns a folder QListWidget and implements the three folder modes.
+    The host supplies:
 
       * list_widget - the QListWidget to populate
-      * mode_label  - the QLabel showing the active mode name
       * settings    - Settings instance (history/favourites/mode)
-      * mode_label_key - i18n key used for the "Tryb: ..." label
       * on_select   - callable(path_str) invoked when the user selects a
-        row (used to push the path into the dialog's location edit)
+        row (used to push the path into the selector's location edit)
 
     Relative mode state: ``_relative_dir`` is the folder whose subfolders
     are listed; ``_current_dir`` is the folder that should be
-    auto-selected (the dialog's current folder, or the folder the user
+    auto-selected (the selector's current folder, or the folder the user
     last navigated into/out of).
     """
 
-    def __init__(self, list_widget, mode_label, settings,
-                 mode_label_key="file_dialog.mode_label"):
+    def __init__(self, list_widget, settings):
         self.list_widget = list_widget
-        self.mode_label = mode_label
         self.settings = settings
-        self.mode_label_key = mode_label_key
         self.on_select = None
 
         self.mode = self.settings.get_last_dialog_mode() or "relative"
@@ -98,7 +89,6 @@ class FolderListController:
         selected (falling back to the default selection when not found);
         otherwise the row matching the context folder is selected, or the
         first row when the context folder isn't in the list."""
-        self.mode_label.setText(tr(self.mode_label_key, mode=self.mode_display_name()))
         self.list_widget.blockSignals(True)
         self.list_widget.clear()
         for text, path in self.current_folder_list():
@@ -131,9 +121,6 @@ class FolderListController:
                 if self.list_widget.item(row).data(Qt.UserRole) == self._current_dir:
                     return row
         return 0
-
-    def mode_display_name(self):
-        return tr(_MODE_DISPLAY_KEYS.get(self.mode, self.mode))
 
     # -- selection ---------------------------------------------------------
     def _on_item_changed(self, current, _previous):

@@ -88,11 +88,11 @@ class TagSelectorComponent(QWidget):
         self.any_radio = QRadioButton(
             tr("browse_panel.tag.any_match"), self.match_widget
         )
-        self.any_radio.setToolTip(tr("browse_dialog.tag_combine_or_tooltip"))
+        self.any_radio.setToolTip(tr("tag_selector.combine_or_tooltip"))
         self.all_radio = QRadioButton(
             tr("browse_panel.tag.all_match"), self.match_widget
         )
-        self.all_radio.setToolTip(tr("browse_dialog.tag_combine_and_tooltip"))
+        self.all_radio.setToolTip(tr("tag_selector.combine_and_tooltip"))
         self.match_group = QButtonGroup(self)
         self.match_group.setExclusive(True)
         self.match_group.addButton(self.any_radio)

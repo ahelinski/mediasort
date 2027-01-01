@@ -15,14 +15,19 @@ from PySide6.QtMultimedia import QMediaPlayer
 from .config import Settings
 from .i18n import tr, tr_plural
 from . import icons, styles
-from .tag_hierarchy import is_under as _tag_path_is_under
+from .tag_hierarchy import (
+    is_under as _tag_path_is_under,
+    suffix_after as _tag_suffix_after,
+)
 from .key_utils import matches_any, matching_trigger
 from .file_scanner import scan_media, kind_for_path
 from .image_viewer import ImageViewer
 from .video_viewer import VideoViewer
 from .file_operation_dialog import FileOperationDialog
-from .browse_dialog import BrowseDialog
 from .browse_panel import BROWSE_PANEL_WIDTH, BrowsePanel
+from .tag_explorer_panel import (
+    TAG_EXPLORER_PANEL_WIDTH, TagExplorerPanel,
+)
 from .file_info_panel import FILE_INFO_PANEL_WIDTH, FileInfoPanel
 from .browse_query import (
     filter_media_items_by_tags, media_items_for_mode, sort_media_items,
@@ -31,7 +36,7 @@ from .browse_query import (
 from .cut_dialog import CutDialog, format_time
 from .tags_db import TagsDatabase
 from .tag_assign_dialog import TagAssignDialog
-from .tag_management_dialog import TagManagementDialog, edit_tag_entry
+from .tag_editor import edit_tag_entry
 from .tag_browse_dialog import TagBrowseDialog
 from .manage_tags_dialog import ManageTagsDialog
 from .db_management_dialog import DbManagementDialog
@@ -172,53 +177,7 @@ def _tag_file_sort_key(path):
     return (os.path.basename(path).lower(), path)
 
 
-def _order_tag_instances(instances, current_path, current_folder):
-    """Order a tag's instances for tag browsing / the magnifier button.
-
-    Files are ordered so that browsing starts where the user is and
-    continues with the current folder before moving on:
-
-      1. the current file,
-      2. the rest of the current folder, starting from the next file name
-         and wrapping around to the beginning of the folder,
-      3. the files from every other folder (by name).
-
-    ``instances`` is the tag's ``[(path, timestamp_or_None), ...]`` list
-    (as returned by TagsDatabase.instances_for_tag); within one file the
-    instances keep their order (whole-file first, then timestamps
-    ascending). Only the paths present in ``instances`` appear in the
-    result, so a stale entry never gets its own position.
-
-    The result is a list of ``(path, timestamp_or_None)`` pairs.
-    """
-    by_file = {}
-    for path, ts in instances:
-        by_file.setdefault(path, []).append(ts)
-    if not by_file:
-        return []
-
-    folder = str(Path(current_folder).resolve()) if current_folder else None
-
-    def in_current_folder(path):
-        return folder is not None and str(Path(path).parent.resolve()) == folder
-
-    files = sorted(by_file, key=_tag_file_sort_key)
-    if current_path and current_path in by_file:
-        current_key = _tag_file_sort_key(current_path)
-        same_folder = [p for p in files if in_current_folder(p)]
-        after = [p for p in same_folder if _tag_file_sort_key(p) > current_key]
-        before = [p for p in same_folder if _tag_file_sort_key(p) < current_key]
-        others = [p for p in files if not in_current_folder(p)]
-        ordered_files = [current_path] + after + before + others
-    else:
-        same_folder = [p for p in files if in_current_folder(p)]
-        others = [p for p in files if not in_current_folder(p)]
-        ordered_files = same_folder + others
-
-    ordered = []
-    for path in ordered_files:
-        ordered.extend((path, ts) for ts in by_file[path])
-    return ordered
+_USE_BROWSE_TAG_FILTER = object()
 
 
 def _pause_video_while_open(f):
@@ -455,19 +414,20 @@ class MainWindow(QMainWindow):
         # The (name, ts) tags currently shown as buttons, used to detect
         # whether the visible window changed and needs a rebuild.
         self._visible_keys = []
-        # Optional "timestamp tag filter" set by the Browse dialog's
-        # "Filtruj znaczniki czasowe" option: a set of tag names whose
+        # Optional "timestamp tag filter" set by the Browse panel's
+        # "Jump to matching timestamp tags" option: a set of tag names whose
         # timestamp tags are the only ones shown over the video and used
         # by the next/previous-timestamp navigation (E/Q). None = no
         # filter (all timestamp tags are shown).
         self.timestamp_tag_filter = None
-        # {file_path: seconds} from the last Open/Browse confirmation: the
+        # {file_path: seconds} from the last Browse panel Apply: the
         # video at that path opens at its first timestamp-tagged moment.
         self._browse_tag_timestamps = {}
-        # Optional minimum tag score set by the Browse dialog's "Filter by
-        # tag score" option (None = no score filter): timestamp tags below
-        # it are dimmed over the video and skipped by the next/previous
-        # navigation, and tag-browse instances below it are skipped too.
+        # Optional minimum tag score set by the Browse panel's
+        # "Skip tags with score below" option (None = no score filter):
+        # timestamp tags below it are dimmed over the video and skipped by
+        # the next/previous navigation, and tag-browse instances below it
+        # are skipped too.
         self.timestamp_tag_min_score = None
         # Score of every entry of the current file (whole-file entries have
         # a None timestamp), and of the tag-browse instances (refreshed while
@@ -501,13 +461,12 @@ class MainWindow(QMainWindow):
         self.tag_mode_instances = []
         self.tag_mode_index = 0
         # Optional custom order of tag_mode_instances: {path: rank} built
-        # by the Manage-tags magnifier (current file first, then the rest
-        # of the current folder, then the other folders). None = the
-        # standard (path, timestamp) order used by Alt+T.
+        # by the magnifier preview (files by descending tag score). None =
+        # the standard (path, timestamp) order used by Alt+T.
         self._tag_mode_rank = None
-        # State of the magnifier "tour" (see goto_tag_instance): which tag
-        # is being walked, its ordered files and the current position in
-        # that order. None = no tour in progress.
+        # State of the current magnifier preview (see goto_tag_instance):
+        # its tag, filter options and exact occurrence list, used to decide
+        # whether the next click continues the sequence. None = no preview.
         self._magnifier_tour = None
 
         self._rescan_media()
@@ -522,6 +481,8 @@ class MainWindow(QMainWindow):
         self._shortcuts_dialog = None
         # The non-modal Browse panel (B), or None until it is first opened.
         self._browse_panel = None
+        # The non-modal Tag Explorer panel (E), or None until first opened.
+        self._tag_explorer_panel = None
         # The non-modal File Info Panel (T), or None until first opened.
         self._file_info_panel = None
 
@@ -590,7 +551,7 @@ class MainWindow(QMainWindow):
         self._tag_mode_rank = None
         self._magnifier_tour = None
         # A fresh folder is a new browsing context - drop any timestamp
-        # tag filter coming from an earlier Browse dialog confirmation.
+        # tag filter coming from an earlier Browse panel confirmation.
         self.timestamp_tag_filter = None
         self.timestamp_tag_min_score = None
         self._tag_mode_scores = {}
@@ -601,56 +562,10 @@ class MainWindow(QMainWindow):
         else:
             self._show_message(tr("main_window.no_media_in_folder"))
 
-    def browse_custom(self, media_items, folder_for_context=None,
-                      timestamp_tag_filter=None, min_tag_score=None,
-                      tag_timestamps=None):
-        """Show a custom, precomputed list of (path, kind) files - used by
-        the Browse dialog's folder/tag/type combination, which may span
-        multiple folders (or none at all, if filtering by tag only).
-        Reuses the normal media_items/current_index machinery, so next/
-        prev, selection, filter, etc. all keep working unchanged.
-
-        ``timestamp_tag_filter`` optionally receives the names of the
-        tags chosen with the Browse dialog's "Filtruj znaczniki czasowe"
-        option - from then on, only those tags' timestamp markers are
-        shown over videos and used by the E/Q next/previous-timestamp
-        navigation (pass None/empty to clear any previous filter).
-
-        ``min_tag_score`` optionally receives the value of the Browse
-        dialog's "Filter by tag score" option: tags scored below it are
-        dimmed over videos and skipped by the next/previous navigation,
-        and tag-browse instances below it are skipped as well.
-
-        ``tag_timestamps`` optionally maps a file path to the second its
-        video should start at (the first timestamp of the selected tags on
-        that file) - opening a set by tag lands on the tagged moment
-        instead of 0:00."""
-        if folder_for_context:
-            self.folder = str(Path(folder_for_context).resolve())
-        self.media_items = list(media_items)
-        self.current_index = 0
-        self.selected_paths = set()
-        self._notify_selection_changed()
-        self.filter_active = False
-        self.tag_mode_active = False
-        self._tag_mode_rank = None
-        self._magnifier_tour = None
-        self._tag_mode_scores = {}
-        self.timestamp_tag_filter = set(timestamp_tag_filter) if timestamp_tag_filter else None
-        self.timestamp_tag_min_score = (
-            int(min_tag_score) if min_tag_score is not None else None
-        )
-        self._browse_tag_timestamps = dict(tag_timestamps or {})
-        self.video_viewer.stop()
-        if self.media_items:
-            self._show_current()
-        else:
-            self._show_message(tr("main_window.no_matching_media"))
-
     def _allowed_tag_instances(self, tag_name):
-        """The instances of `tag_name` that pass the Browse dialog's
-        "Filter by tag score" threshold (all of them when it is off), with
-        the score cache refreshed for tag-mode navigation."""
+        """The instances of `tag_name` that pass the Browse panel's
+        "Skip tags with score below" threshold (all of them when it is off),
+        with the score cache refreshed for tag-mode navigation."""
         scored = self.tags_db.instances_for_tag_scored(tag_name)
         self._tag_mode_scores = {
             (path, ts): score for path, ts, score in scored
@@ -680,124 +595,125 @@ class MainWindow(QMainWindow):
         self._magnifier_tour = None
         self._show_current()
 
-    def goto_tag_instance(self, tag_name):
-        """Magnifier action of the "Manage tags" window: show the next
-        occurrence of `tag_name`.
+    def _tag_preview_instances(
+        self, tag_name, skip_images=False, skip_videos=False,
+        min_score=None,
+    ):
+        """Choose and order the occurrences used by the tag preview.
 
-        The sequence is a "tour" of every file carrying the tag, ordered
-        from where the user is (the current file, then the rest of the
-        current folder - wrapping around - and only then the other
-        folders), so repeated clicks walk through all of the tag's files
-        and all of its timestamps and finally wrap around to the start:
-
-          * on the current file the FIRST timestamp is used, unless the
-            playback is already exactly on one of them, in which case the
-            NEXT one is used; when there is none, the tour moves on;
-          * a newly reached file starts at its FIRST timestamp (a timestamp
-            wins over a whole-file entry on the same file); a file carrying
-            only the whole-file entry is simply opened;
-          * a fresh tour is built whenever the tag, the database contents
-            or the displayed file changed (e.g. after using the arrow keys).
-
-        The window stays open - the file is changed through the normal
-        display path, and the application switches to tag-browse mode with
-        the instances in the tour's order, so the arrow keys keep walking
-        exactly the same sequence once the window is closed."""
-        instances = [
-            (path, ts) for path, ts in self._allowed_tag_instances(tag_name)
-            if Path(path).exists()
-        ]
-        if not instances:
-            return
-        # Instances per file, keeping the database order (whole-file entry
-        # first, then timestamps ascending) and the timestamps alone.
-        by_file = {}
-        for path, ts in instances:
-            by_file.setdefault(path, []).append(ts)
-        timestamps = {
-            path: sorted(ts for ts in ts_list if ts is not None)
-            for path, ts_list in by_file.items()
+        Files are ranked by their highest score for the tag (descending),
+        then by filename/path; within a file the database order is kept
+        (whole-file entry first, then timestamps ascending).  Nonexistent
+        files and entries scored below `min_score` are dropped;
+        skip_images / skip_videos drop files of that kind by extension.
+        Returns ``(ordered_instances, file_order)``.
+        """
+        scored = self.tags_db.instances_for_tag_scored(tag_name)
+        self._tag_mode_scores = {
+            (path, ts): score for path, ts, score in scored
         }
-
-        current = self.current_path()
-        folder = str(Path(current).parent) if current else self.folder
-        second = (
-            self.video_viewer.player.position() // 1000
-            if self.current_kind() == "video" else 0
+        image_exts = self.settings.get("image_extensions", default=[])
+        video_exts = self.settings.get("video_extensions", default=[])
+        by_file = {}
+        for path, ts, score in scored:
+            if not Path(path).exists():
+                continue
+            if min_score is not None and int(score) < int(min_score):
+                continue
+            if skip_images or skip_videos:
+                kind = kind_for_path(path, image_exts, video_exts)
+                if skip_images and kind == "image":
+                    continue
+                if skip_videos and kind == "video":
+                    continue
+            by_file.setdefault(path, []).append((ts, int(score)))
+        if not by_file:
+            return [], []
+        file_order = sorted(
+            by_file,
+            key=lambda path: (
+                -max(score for _ts, score in by_file[path]),
+                _tag_file_sort_key(path),
+            ),
         )
-
-        tour = self._magnifier_tour
-        tour_current = (
-            tour is not None
-            and tour["tag"] == tag_name
-            and tour["instances"] == instances
-            and tour["files"]
-            and tour["files"][tour["file_index"]] == current
-        )
-        if not tour_current:
-            ordered = _order_tag_instances(instances, current, folder)
-            files = list(dict.fromkeys(path for path, _ts in ordered))
-            if not files:
-                return
-            if current in files:
-                file_index = files.index(current)
-                seconds = timestamps.get(current, [])
-                # -1 = "the first timestamp is still ahead"; otherwise the
-                # playback already sits on that timestamp and the tour
-                # continues with the following one.
-                ts_index = seconds.index(second) if second in seconds else -1
-            else:
-                file_index = 0
-                ts_index = -1
-            tour = {
-                "tag": tag_name,
-                "instances": instances,
-                "files": files,
-                "file_index": file_index,
-                "ts_index": ts_index,
-            }
-
-        # Advance the tour by one occurrence.
-        files = tour["files"]
-        file_index = tour["file_index"]
-        ts_index = tour["ts_index"]
-        seconds = timestamps.get(files[file_index], [])
-        if ts_index + 1 < len(seconds):
-            ts_index += 1
-        else:
-            file_index = (file_index + 1) % len(files)
-            ts_index = 0 if timestamps.get(files[file_index]) else -1
-        path = files[file_index]
-        seconds = timestamps.get(path, [])
-        timestamp_sec = seconds[ts_index] if ts_index >= 0 else None
-        tour["file_index"] = file_index
-        tour["ts_index"] = ts_index
-        self._magnifier_tour = tour
-
-        self.tags_db.mark_tag_viewed(tag_name)
-        # Tag-browse mode gets the very order of the tour, so the arrow
-        # keys continue exactly where the magnifier left off.
         ordered = [
-            (path, ts) for path in files for ts in by_file.get(path, [])
+            (path, ts)
+            for path in file_order
+            for ts, _score in by_file[path]
         ]
+        return ordered, file_order
+
+    def goto_tag_instance(
+        self, tag_name, skip_images=False, skip_videos=False,
+        min_score=_USE_BROWSE_TAG_FILTER,
+    ):
+        """Magnifier action of the Tag Explorer and Manage All Tags
+        windows: show the next occurrence of `tag_name`.
+
+        The preview always walks the tag's files in descending order of
+        their score (the highest score of any occurrence of the tag in
+        that file; filename/path breaks ties).  The first click starts at
+        the top-scored file; repeated clicks, and the arrow keys once
+        tag-browse mode is active, keep walking the same sequence and wrap
+        at the end.  Within one file the occurrences keep the database
+        order: the whole-file entry first, then timestamps ascending.
+
+        ``skip_images`` / ``skip_videos`` drop files of that kind by
+        extension.  ``min_score`` drops entries scored below the threshold;
+        ``None`` explicitly disables that filter.  When the argument is
+        omitted (the legacy Manage All Tags call), the Browse panel's
+        current score threshold is used instead.  Nonexistent files are
+        ignored.
+
+        The panel stays open - the file is changed through the normal
+        display path, and tag-browse mode receives the filtered,
+        score-ordered instances, so the arrows continue the same sequence
+        afterwards."""
+        if min_score is _USE_BROWSE_TAG_FILTER:
+            min_score = self.timestamp_tag_min_score
+        ordered, file_order = self._tag_preview_instances(
+            tag_name, skip_images=skip_images,
+            skip_videos=skip_videos, min_score=min_score,
+        )
+        if not ordered:
+            return
+        options = (bool(skip_images), bool(skip_videos), min_score)
+        previous = self._magnifier_tour
+        same_preview = (
+            previous is not None
+            and previous.get("tag") == tag_name
+            and previous.get("options") == options
+            and previous.get("instances") == ordered
+            and self.tag_mode_active
+            and self.tag_mode_name == tag_name
+        )
         self.tag_mode_active = True
         self.tag_mode_name = tag_name
         self.tag_mode_instances = ordered
-        self._tag_mode_rank = {p: i for i, p in enumerate(files)}
-        self.tag_mode_index = next(
-            (
-                i for i, (p, ts) in enumerate(ordered)
-                if p == path and ts == timestamp_sec
-            ),
-            0,
-        )
+        self._tag_mode_rank = {
+            path: index for index, path in enumerate(file_order)
+        }
+        # The exact instance list + filters identify a running preview:
+        # unchanged options continue from the current occurrence; a new
+        # tag or changed filter starts again at the top-scored file.
+        self._magnifier_tour = {
+            "tag": tag_name,
+            "options": options,
+            "instances": ordered,
+        }
+        self.tags_db.mark_tag_viewed(tag_name)
+        if same_preview and self.current_path() in self._tag_mode_rank:
+            self._tag_mode_step(1)
+            return
+        self.tag_mode_index = 0
         self._show_current()
 
     def on_tag_deleted(self, tag_name):
-        """Called by the "Manage tags" window right after a tag was removed
-        from the database: leave tag-browse mode when that tag was being
-        browsed, drop it from the timestamp-tag filter and refresh the
-        overlays - without disturbing the file currently displayed."""
+        """Called by the Tag Explorer / Manage All Tags window right after a
+        tag was removed from the database: leave tag-browse mode when that
+        tag was being browsed, drop it from the timestamp-tag filter and
+        refresh the overlays - without disturbing the file currently
+        displayed."""
         if self.timestamp_tag_filter:
             remaining = {
                 selected
@@ -825,6 +741,65 @@ class MainWindow(QMainWindow):
             return
         if self.current_kind() == "video":
             self._update_timestamp_tags()
+
+    def on_tag_merged(self, source, target):
+        """Called by the Tag Explorer after a rename/merge.
+
+        If the currently browsed tag was the edited tag or a descendant of
+        it, its name follows the merge (the suffix below the source is kept)
+        and the tag-browse instance list is rebuilt.  The overlay and other
+        tag views are refreshed without reloading the displayed file."""
+        if (self.tag_mode_active and self.tag_mode_name
+                and _tag_path_is_under(self.tag_mode_name, source)):
+            current_instance = None
+            if 0 <= self.tag_mode_index < len(self.tag_mode_instances):
+                current_instance = self.tag_mode_instances[
+                    self.tag_mode_index
+                ]
+            suffix = _tag_suffix_after(self.tag_mode_name, source) or []
+            new_name = target + (
+                "." + ".".join(suffix) if suffix else ""
+            )
+            self.tag_mode_name = self.tags_db.normalize_tag(new_name)
+            self._tag_mode_rank = None
+            self._magnifier_tour = None
+            self.tag_mode_instances = self._allowed_tag_instances(
+                self.tag_mode_name
+            )
+            if not self.tag_mode_instances:
+                target_path = self.current_path()
+                self.tag_mode_active = False
+                self.tag_mode_name = None
+                self.tag_mode_instances = []
+                self.tag_mode_index = 0
+                self._tag_mode_rank = None
+                self._tag_mode_scores = {}
+                self._magnifier_tour = None
+                if target_path and os.path.exists(target_path):
+                    self.folder = str(Path(target_path).parent)
+                    self._rescan_media()
+                    self.current_index = self._find_index(target_path)
+                self._show_current()
+                return
+            if current_instance in self.tag_mode_instances:
+                self.tag_mode_index = self.tag_mode_instances.index(
+                    current_instance
+                )
+            else:
+                self.tag_mode_index = min(
+                    self.tag_mode_index,
+                    len(self.tag_mode_instances) - 1,
+                )
+            path = self.current_path()
+            if path:
+                self.setWindowTitle(tr(
+                    "main_window.title_with_tag",
+                    filename=os.path.basename(path),
+                    tag=self.tag_mode_name,
+                ))
+            self._update_file_info_label()
+        self._update_timestamp_tags()
+        self._refresh_manage_tags_window()
 
     def _find_index(self, file_path):
         """Return the index of `file_path` in media_items, or 0 if not found."""
@@ -1067,7 +1042,7 @@ class MainWindow(QMainWindow):
 
         scored = self.tags_db.file_tags_scored(path)
         # Score of every entry of this file, used for the "+"/"-" buttons and
-        # for the Browse dialog's score filter. Whole-file entries are keyed
+        # for the Browse panel's score filter. Whole-file entries are keyed
         # with a None timestamp.
         self._timestamp_tag_scores = {(name, ts): score for name, ts, score in scored}
         self._whole_file_tags = sorted(
@@ -1096,7 +1071,7 @@ class MainWindow(QMainWindow):
         # The skip-tag regions always follow the whole file, even while the
         # display filter below hides some tags.
         self._file_timestamp_tags = all_timestamp_tags
-        # With the Browse dialog's "Filtruj znaczniki czasowe" option
+        # With the Browse panel's "Jump to matching timestamp tags" option
         # active, only timestamp tags of the chosen tags are shown.
         timestamp_tags = all_timestamp_tags
         if self.timestamp_tag_filter:
@@ -1109,7 +1084,7 @@ class MainWindow(QMainWindow):
         self._position_overlays()
 
     def _tag_filter_matches(self, name):
-        """Whether a tag name passes the Browse dialog's timestamp-tag name
+        """Whether a tag name passes the Browse panel's timestamp-tag name
         filter: a selected tag also covers its branching sub-tags."""
         if not self.timestamp_tag_filter:
             return True
@@ -1127,8 +1102,8 @@ class MainWindow(QMainWindow):
         return self._timestamp_tag_scores.get(key, 0)
 
     def _tag_score_allowed(self, name, timestamp_sec):
-        """Whether an entry passes the Browse dialog's "Filter by tag
-        score" threshold (always True when no threshold is set)."""
+        """Whether an entry passes the Browse panel's "Skip tags with score
+        below" threshold (always True when no threshold is set)."""
         if self.timestamp_tag_min_score is None:
             return True
         return self._tag_score(name, timestamp_sec) >= self.timestamp_tag_min_score
@@ -1188,6 +1163,7 @@ class MainWindow(QMainWindow):
         if changed:
             self._update_timestamp_tags()
             self._update_time_label()
+            self._refresh_tag_explorer_panel()
         QTimer.singleShot(0, self._update_overlay_hover)
 
     # -- "skip" tags ------------------------------------------------------
@@ -1629,7 +1605,7 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _set_timestamp_tag_button_active(button, active, dim=False):
         """Apply the standard timestamp style, optionally emphasizing it.
-        ``dim`` marks a chip whose score is below the Browse dialog's
+        ``dim`` marks a chip whose score is below the Browse panel's
         threshold - it stays visible but is greyed out."""
         button.setProperty("timestamp_tag_active", active)
         button.setProperty("timestamp_tag_dim", dim)
@@ -1688,12 +1664,12 @@ class MainWindow(QMainWindow):
         """Jump to the next/previous timestamp-tagged second in the
         CURRENT video, relative to the current playback frame. Considers
         every timestamp tag on the file regardless of tag name (or only
-        the timestamp tags of the tags chosen via the Browse dialog's
-        "Filtruj znaczniki czasowe" option when that filter is active),
-        and works the same way whether browsing a folder or by tag.
+        the timestamp tags of the tags chosen via the Browse panel's
+        "Jump to matching timestamp tags" option when that filter is
+        active), and works the same way whether browsing a folder or by tag.
 
-        A second whose tags are all below the Browse dialog's "Filter by
-        tag score" threshold is skipped, so the navigation only visits the
+        A second whose tags are all below the Browse panel's "Skip tags with
+        score below" threshold is skipped, so the navigation only visits the
         highly rated moments."""
         if self.current_kind() != "video":
             return
@@ -1733,10 +1709,9 @@ class MainWindow(QMainWindow):
         """Sort key of one tag instance, matching the order of
         tag_mode_instances.
 
-        Alt+T keeps the standard (path, timestamp) order; the Manage-tags
-        magnifier installs a custom file order (current file first, then
-        the rest of the current folder, then the other folders) in
-        _tag_mode_rank. ``timestamp_sec`` None (whole-file) sorts as 0."""
+        Alt+T keeps the standard (path, timestamp) order; the magnifier
+        preview installs a score-ordered file order in _tag_mode_rank.
+        ``timestamp_sec`` None (whole-file) sorts as 0."""
         position = 0 if timestamp_sec is None else timestamp_sec
         rank = self._tag_mode_rank.get(path) if self._tag_mode_rank else None
         if rank is None:
@@ -1930,6 +1905,9 @@ class MainWindow(QMainWindow):
         panel = getattr(self, "_browse_panel", None)
         if panel is not None and panel.isVisible():
             self._position_browse_panel(panel)
+        tag_panel = getattr(self, "_tag_explorer_panel", None)
+        if tag_panel is not None and tag_panel.isVisible():
+            self._position_tag_explorer_panel(tag_panel)
         info_panel = getattr(self, "_file_info_panel", None)
         if info_panel is not None and info_panel.isVisible():
             self._position_file_info_panel(info_panel)
@@ -1973,16 +1951,19 @@ class MainWindow(QMainWindow):
     def _is_side_panel_key_event(self, obj, event):
         """Whether a keyboard event belongs to a non-modal side panel.
 
-        The Browse panel and the File Info Panel are separate windows, but
-        MainWindow's application-wide event filter still sees their events.
-        They must not trigger media keyboard actions (a panel can have the
-        focus while a video is showing).  Mouse/wheel events are scoped
-        separately by _is_main_window_mouse_event().
+        The Browse panel, the Tag Explorer panel and the File Info Panel
+        are separate windows, but MainWindow's application-wide event filter
+        still sees their events.  They must not trigger media keyboard
+        actions (a panel can have the focus while a video is showing).
+        Mouse/wheel events are scoped separately by
+        _is_main_window_mouse_event().
         """
         if event.type() not in (QEvent.KeyPress, QEvent.KeyRelease):
             return False
         focus = QApplication.focusWidget()
-        for attribute in ("_browse_panel", "_file_info_panel"):
+        for attribute in (
+            "_browse_panel", "_tag_explorer_panel", "_file_info_panel",
+        ):
             panel = getattr(self, attribute, None)
             if panel is None or not panel.isVisible():
                 continue
@@ -2049,7 +2030,7 @@ class MainWindow(QMainWindow):
 
         if isinstance(dialog, FileOperationDialog):
             return dialog._handle_dialog_key(event, obj)
-        if isinstance(dialog, (BrowseDialog, TagAssignDialog)):
+        if isinstance(dialog, TagAssignDialog):
             return dialog._handle_key(event, obj)
         return False
 
@@ -2136,6 +2117,12 @@ class MainWindow(QMainWindow):
         # not the window underneath it.
         if (self._shortcuts_dialog is not None
                 and self._shortcuts_dialog.isVisible()):
+            return False
+
+        # Any modal dialog owns the keyboard.  Panels may open their own
+        # modal dialogs (e.g. the Tag Explorer's edit form) without setting
+        # _dialog_open, so check Qt's actual modal state as well.
+        if QApplication.activeModalWidget() is not None:
             return False
 
         if self._dialog_open:
@@ -2253,11 +2240,12 @@ class MainWindow(QMainWindow):
         if matches_any(event, nav_keys.get("show_move_dialog", ["M"])):
             self._open_file_dialog(default_action="move")
             return True
-        if matches_any(event, nav_keys.get("show_browse_dialog", ["O"])):
-            self._open_browse_dialog()
-            return True
         if matches_any(event, nav_keys.get("show_browse_panel", ["B"])):
             self._toggle_browse_panel()
+            return True
+        if matches_any(
+                event, nav_keys.get("show_tag_explorer_panel", ["E"])):
+            self._toggle_tag_explorer_panel()
             return True
 
         # Tags Library
@@ -2283,6 +2271,8 @@ class MainWindow(QMainWindow):
         matching_quick_tag = matching_trigger(event, quick_tags.keys())
         if matching_quick_tag:
             self.tags_db.assign_tag(quick_tags.get(matching_quick_tag),self.current_path())
+            self._update_timestamp_tags()
+            self._refresh_tag_explorer_panel()
 
 
         return False
@@ -2504,6 +2494,9 @@ class MainWindow(QMainWindow):
             )
             panel.applyRequested.connect(self._on_browse_panel_apply)
             panel.hideRequested.connect(self._hide_browse_panel)
+            panel.tagExplorerRequested.connect(
+                self._show_tag_explorer_panel
+            )
             self.selectionChanged.connect(panel.set_selection_count)
             panel.set_selection_count(len(self.selected_paths))
             self._browse_panel = panel
@@ -2520,6 +2513,9 @@ class MainWindow(QMainWindow):
         )
 
     def _show_browse_panel(self):
+        tag_panel = self._tag_explorer_panel
+        if tag_panel is not None and tag_panel.isVisible():
+            tag_panel.hide()
         panel = self._ensure_browse_panel()
         panel.set_selection_count(len(self.selected_paths))
         self._position_browse_panel(panel)
@@ -2692,28 +2688,62 @@ class MainWindow(QMainWindow):
             panel.set_current_folder(self.folder)
         return True
 
-    @_pause_video_while_open
-    def _open_browse_dialog(self):
-        self._dialog_open = True
-        dialog = BrowseDialog(
-            current_folder=self.folder,
-            settings=self.settings,
-            tags_db=self.tags_db,
-            parent=self,
-        )
-        self._active_dialog = dialog
-        dialog.exec()
-        self._dialog_open = False
-        self._active_dialog = None
-
-        if dialog.confirmed:
-            self.browse_custom(
-                dialog.result_items,
-                folder_for_context=dialog.result_folder,
-                timestamp_tag_filter=dialog.result_filter_tags,
-                min_tag_score=dialog.result_min_tag_score,
-                tag_timestamps=dialog.result_tag_timestamps,
+    # ------------------------------------------------------------------
+    # Tag Explorer panel (non-modal, E)
+    # ------------------------------------------------------------------
+    def _ensure_tag_explorer_panel(self):
+        panel = self._tag_explorer_panel
+        if panel is None:
+            panel = TagExplorerPanel(
+                self.settings, self.tags_db, parent=self
             )
+            panel.hideRequested.connect(self._hide_tag_explorer_panel)
+            panel.browseRequested.connect(self._show_browse_panel)
+            panel.showTagRequested.connect(self.goto_tag_instance)
+            panel.tagDeleted.connect(self.on_tag_deleted)
+            panel.tagMerged.connect(self.on_tag_merged)
+            self._tag_explorer_panel = panel
+        return panel
+
+    def _position_tag_explorer_panel(self, panel):
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        available = screen.availableGeometry()
+        panel.setGeometry(
+            available.x(), available.y(),
+            TAG_EXPLORER_PANEL_WIDTH, max(1, available.height()),
+        )
+
+    def _show_tag_explorer_panel(self):
+        browse = self._browse_panel
+        if browse is not None and browse.isVisible():
+            browse.hide()
+        panel = self._ensure_tag_explorer_panel()
+        self._position_tag_explorer_panel(panel)
+        panel.show()
+        panel.raise_()
+        panel.activateWindow()
+        panel.focus_list()
+
+    def _hide_tag_explorer_panel(self):
+        panel = self._tag_explorer_panel
+        if panel is not None:
+            panel.hide()
+        self.activateWindow()
+        self.setFocus(Qt.OtherFocusReason)
+
+    def _toggle_tag_explorer_panel(self):
+        panel = self._tag_explorer_panel
+        if panel is not None and panel.isVisible():
+            self._hide_tag_explorer_panel()
+        else:
+            self._show_tag_explorer_panel()
+
+    def _refresh_tag_explorer_panel(self):
+        panel = getattr(self, "_tag_explorer_panel", None)
+        if panel is not None and panel.isVisible():
+            panel.reload()
 
     # ------------------------------------------------------------------
     # File Info Panel (non-modal, T)
@@ -2814,6 +2844,7 @@ class MainWindow(QMainWindow):
         else:
             self.tags_db.assign_tag(normalized, path)
         self._update_timestamp_tags()
+        self._refresh_tag_explorer_panel()
 
     def _on_file_info_remove_tag(self, name, timestamp_sec):
         path = self.current_path()
@@ -2821,6 +2852,7 @@ class MainWindow(QMainWindow):
             return
         self.tags_db.remove_tag(name, path, timestamp_sec=timestamp_sec)
         self._update_timestamp_tags()
+        self._refresh_tag_explorer_panel()
 
     def _on_file_info_change_score(self, name, timestamp_sec, delta):
         path = self.current_path()
@@ -2856,58 +2888,11 @@ class MainWindow(QMainWindow):
         self._active_dialog = None
         if dialog.assigned:
             self._update_timestamp_tags()
+            self._refresh_tag_explorer_panel()
         self._disable_filter_if_nothing_selected()
         self._update_selection_indicator()
         self._notify_selection_changed()
 
-
-    def _open_tag_management_dialog(self):
-        """Open the legacy "Manage File Tags" window.
-
-        T now opens the non-modal File Info Panel; this modal dialog is kept
-        until the new panel is accepted, but it is no longer bound to a key.
-
-        A playing video is paused while the window is open, but the window's
-        Play/Pause button can start it again; when the user used that button
-        the playback state is left exactly as set, otherwise the state from
-        opening is restored.
-
-        The window is destroyed once it is closed - it listens to the
-        player's signals, so stray hidden copies would keep reacting to
-        every playback step and pile up."""
-        if self._dialog_open:
-            return  # never nest a second instance
-        current = self.current_path()
-        if not current:
-            return
-        is_video = self.current_kind() == "video"
-        if is_video:
-            current_ts = self.video_viewer.player.position() // 1000
-        else:
-            current_ts = 0
-        was_playing = is_video and not self.video_viewer.is_paused()
-        if was_playing:
-            self.video_viewer.toggle_pause()
-
-        self._dialog_open = True
-        dialog = TagManagementDialog(
-            current_file=current,
-            is_video=is_video,
-            current_timestamp_sec=current_ts,
-            settings=self.settings,
-            tags_db=self.tags_db,
-            parent=self,
-        )
-        dialog.exec()
-        self._dialog_open = False
-        playback_touched = dialog.playback_touched
-        if is_video:
-            if was_playing and not playback_touched and self.current_kind() == "video":
-                self.video_viewer.toggle_pause()
-        # Photos show their whole-file tags in the same overlay, so refresh
-        # it for them too after the window closes.
-        self._update_timestamp_tags()
-        dialog.deleteLater()
 
     # -- standalone "Manage All Tags" window (F9) -------------------------
     def _refresh_manage_tags_window(self):
@@ -2932,6 +2917,9 @@ class MainWindow(QMainWindow):
         was_playing = is_video and not self.video_viewer.is_paused()
         if was_playing:
             self.video_viewer.toggle_pause()
+        tag_panel = self._tag_explorer_panel
+        if tag_panel is not None and tag_panel.isVisible():
+            tag_panel.hide()
 
         window = ManageTagsDialog(tags_db=self.tags_db, main_window=self, parent=self)
         window.setModal(False)
@@ -2961,6 +2949,7 @@ class MainWindow(QMainWindow):
         if was_playing and not touched and self.current_kind() == "video":
             self.video_viewer.toggle_pause()
         self._update_timestamp_tags()
+        self._refresh_tag_explorer_panel()
         if window is not None:
             window.deleteLater()
 
@@ -2978,13 +2967,15 @@ class MainWindow(QMainWindow):
     def _open_db_management_dialog(self):
         """Open the database maintenance window (F10) - compacting, CSV
         import/export. Tag maintenance lives in its own windows now
-        ("Manage All Tags" with F9, "Manage File Tags" with T)."""
+        (Tag Explorer with E, "Manage All Tags" with F9, the File Info
+        Panel with T)."""
         self._dialog_open = True
         dialog = DbManagementDialog(tags_db=self.tags_db, parent=self)
         self._active_dialog = dialog
         dialog.exec()
         self._dialog_open = False
         self._active_dialog = None
+        self._refresh_tag_explorer_panel()
 
     # ------------------------------------------------------------------
     # Keyboard-shortcuts reference (F1)

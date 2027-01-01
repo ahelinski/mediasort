@@ -21,7 +21,7 @@ distinct files, distinct tags) and offers four maintenance operations:
     separators are accepted).
 
 Tag maintenance lives in its own windows: "Manage All Tags" (F9, see
-manage_tags_dialog.py) and "Manage File Tags" (T).
+manage_tags_dialog.py) and the File Info Panel (T).
 
 Errors from any of the operations are shown in a message box and their
 details (with the full stack trace) are appended to log.txt in the

@@ -8,7 +8,9 @@ expanded section is remembered for the lifetime of the application.
 Keyboard input belongs to the focused component first.  While the panel has
 focus the main window does not run its media/navigation shortcuts; B (the
 configured show_browse_panel action) hides the panel unless the focus is in a
-text-entry widget, where the letter is typed normally.
+text-entry widget, where the letter is typed normally.  The Tag Explorer
+toggle (E by default) asks MainWindow to switch to the Tag Explorer panel
+(which hides this panel).
 """
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,27 +19,18 @@ from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QPlainTextEdit, QPushButton, QRadioButton,
-    QScrollArea, QSizePolicy, QSpinBox, QTabBar, QTextEdit, QVBoxLayout,
+    QLineEdit, QPlainTextEdit, QPushButton, QRadioButton,
+    QScrollArea, QSizePolicy, QSpinBox, QTextEdit, QVBoxLayout,
     QWidget,
 )
 
-from .folder_list import FolderListController
+from .folder_selector import FolderSelectorComponent
 from .i18n import tr, tr_plural
 from .key_utils import install_shortcuts, matches_any
 from .tag_selector import TagSelectorComponent
 from . import styles
 
 BROWSE_PANEL_WIDTH = 400
-
-# Order of the folder-list tabs above the list.  The controller uses the
-# keys "relative", "favourites", "history".
-_BROWSE_LIST_MODES = ("relative", "favourites", "history")
-_BROWSE_LIST_LABELS = {
-    "relative": "file_dialog.mode.relative",
-    "favourites": "file_dialog.mode.favourites",
-    "history": "file_dialog.mode.history",
-}
 
 _TEXT_ENTRY_TYPES = (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)
 
@@ -128,6 +121,7 @@ class BrowsePanel(QWidget):
 
     applyRequested = Signal(object)
     hideRequested = Signal()
+    tagExplorerRequested = Signal()
 
     def __init__(self, settings, current_folder, tags_db, parent=None):
         super().__init__(parent)
@@ -272,58 +266,34 @@ class BrowsePanel(QWidget):
             row.addWidget(button, 1)
         layout.addLayout(row)
 
-        # Browser (tabs, folder list, editable path) is visible only for
-        # the Browse choice.
+        # The reusable folder selector is visible only for the Browse
+        # choice.  Current/Any/Browse and Include subfolders stay in the
+        # panel, because they are specific to browsing.
         self.browse_container = QWidget(self)
         browse_layout = QVBoxLayout(self.browse_container)
         browse_layout.setContentsMargins(0, 2, 0, 0)
         browse_layout.setSpacing(4)
 
-        self.folder_tabs = QTabBar(self)
-        self.folder_tabs.setObjectName("browseFolderTabs")
-        self.folder_tabs.setDrawBase(False)
-        self.folder_tabs.setExpanding(True)
-        self.folder_tabs.setUsesScrollButtons(False)
-        for mode in _BROWSE_LIST_MODES:
-            self.folder_tabs.addTab(tr(_BROWSE_LIST_LABELS[mode]))
-        browse_layout.addWidget(self.folder_tabs)
-
-        self.folder_list = QListWidget(self)
-        self.folder_list.setMinimumHeight(160)
-        browse_layout.addWidget(self.folder_list, 1)
-
-        self.location_edit = QLineEdit(self)
-        self.location_edit.setPlaceholderText(
-            tr("browse_dialog.folder_placeholder")
+        self.folder_selector = FolderSelectorComponent(
+            self.settings, self.browse_container,
+            persist_mode=False, initial_mode="relative",
+            location_placeholder=tr("browse_panel.folder_placeholder"),
+            location_tooltip=tr("browse_panel.folder_tooltip"),
         )
-        self.location_edit.setToolTip(tr("browse_dialog.folder_tooltip"))
-        browse_layout.addWidget(self.location_edit)
-
-        self.folder_mode_label = QLabel(self)
-        self.folder_mode_label.hide()
-        self.folder_list_ctrl = FolderListController(
-            self.folder_list, self.folder_mode_label, self.settings,
-            mode_label_key="browse_dialog.mode_label",
-        )
-        self.folder_list_ctrl.on_select = self._on_folder_selected
-        # The panel starts in Relative mode; its mode is session state and
-        # must not change the default mode of the file-operation dialogs.
-        self.folder_list_ctrl.mode = "relative"
-        self.folder_list_ctrl.set_context(self._current_folder)
-        self.location_edit.setText(self._current_folder)
-        self.folder_list_ctrl.reload()
-        self._sync_folder_tabs("relative")
-        self.folder_tabs.currentChanged.connect(self._on_folder_tab_changed)
+        browse_layout.addWidget(self.folder_selector, 1)
+        self.folder_selector.set_context(self._current_folder)
+        self.folder_selector.set_path(self._current_folder)
+        self.folder_selector.reload()
         layout.addWidget(self.browse_container)
         self.browse_container.setVisible(False)
 
         self.include_subfolders_cb = QCheckBox(
-            tr("browse_dialog.include_subfolders"), self
+            tr("browse_panel.include_subfolders"), self
         )
         depth = self.settings.get("browse_subfolder_depth", default=1)
         self.include_subfolders_cb.setToolTip(
             tr_plural(
-                "browse_dialog.include_subfolders_tooltip", depth, depth=depth
+                "browse_panel.include_subfolders_tooltip", depth, depth=depth
             )
         )
         self.include_subfolders_cb.setChecked(False)
@@ -622,62 +592,15 @@ class BrowsePanel(QWidget):
         self._set_folder_mode(mode)
         if mode == "browse":
             # Browsing is immediately followed by working with the list.
-            self.folder_list.setFocus(Qt.OtherFocusReason)
-
-    def _sync_folder_tabs(self, mode):
-        try:
-            index = _BROWSE_LIST_MODES.index(mode)
-        except ValueError:
-            return
-        self.folder_tabs.blockSignals(True)
-        self.folder_tabs.setCurrentIndex(index)
-        self.folder_tabs.blockSignals(False)
-
-    def _on_folder_tab_changed(self, index):
-        if 0 <= index < len(_BROWSE_LIST_MODES):
-            self._set_folder_list_mode(_BROWSE_LIST_MODES[index])
-
-    def _set_folder_list_mode(self, mode):
-        if self.folder_list_ctrl.mode != mode:
-            self.folder_list_ctrl.set_mode(mode, persist=False)
-        self._sync_folder_tabs(mode)
-
-    def _step_folder_list_mode(self, delta):
-        """Move one step through Relative/Favourites/History (no wrapping)."""
-        try:
-            index = _BROWSE_LIST_MODES.index(self.folder_list_ctrl.mode)
-        except ValueError:
-            return
-        new_index = index + delta
-        if 0 <= new_index < len(_BROWSE_LIST_MODES):
-            self._set_folder_list_mode(_BROWSE_LIST_MODES[new_index])
-
-    def _on_folder_selected(self, path):
-        if path:
-            self.location_edit.setText(path)
-
-    def _toggle_favourite(self):
-        item = self.folder_list.currentItem()
-        if item is None:
-            path = self.location_edit.text().strip()
-        else:
-            path = item.data(Qt.UserRole) or ""
-        if not path:
-            return
-        path = str(Path(path).expanduser())
-        if self.settings.is_favourite(path):
-            self.settings.remove_favourite(path)
-        else:
-            self.settings.add_favourite(path)
-        self.folder_list_ctrl.reload(select_path=path)
+            self.folder_selector.focus_list()
 
     def set_current_folder(self, folder):
         """Update the folder-list context, e.g. after Apply adopted a
         Browse folder.  The field is authoritative for the selected path."""
         self._current_folder = str(Path(folder).resolve())
-        self.folder_list_ctrl.set_context(self._current_folder)
-        if self.folder_list_ctrl.mode == "relative":
-            self.folder_list_ctrl.reload()
+        self.folder_selector.set_context(self._current_folder)
+        if self.folder_selector.mode() == "relative":
+            self.folder_selector.reload()
 
     # ------------------------------------------------------------------
     # Keyboard handling
@@ -707,20 +630,25 @@ class BrowsePanel(QWidget):
                     self.hideRequested.emit()
                     event.accept()
                     return True
+                if self._is_tag_explorer_toggle_key(event):
+                    self.tagExplorerRequested.emit()
+                    event.accept()
+                    return True
                 if (self._active_index == 1
                         and self._is_edit_location_key(event)):
                     self.tag_selector.focus_input(select_all=True)
                     event.accept()
                     return True
-                if self._is_folder_list_target(obj):
-                    if self._handle_folder_list_key(event):
-                        event.accept()
-                        return True
         return super().eventFilter(obj, event)
 
     def _is_panel_toggle_key(self, event):
         nav_keys = self.settings.get("navigation_keys", default={})
         triggers = nav_keys.get("show_browse_panel", ["B"])
+        return matches_any(event, triggers)
+
+    def _is_tag_explorer_toggle_key(self, event):
+        nav_keys = self.settings.get("navigation_keys", default={})
+        triggers = nav_keys.get("show_tag_explorer_panel", ["E"])
         return matches_any(event, triggers)
 
     def _is_panel_cancel_key(self, event):
@@ -742,56 +670,16 @@ class BrowsePanel(QWidget):
                 self.hideRequested.emit()
                 event.accept()
                 return
+            if self._is_tag_explorer_toggle_key(event):
+                self.tagExplorerRequested.emit()
+                event.accept()
+                return
             if (self._active_index == 1
                     and self._is_edit_location_key(event)):
                 self.tag_selector.focus_input(select_all=True)
                 event.accept()
                 return
         super().keyPressEvent(event)
-
-    def _is_folder_list_target(self, obj):
-        return obj is self.folder_list or obj is self.folder_list.viewport()
-
-    def _handle_folder_list_key(self, event):
-        if not self.folder_list_ctrl:
-            return False
-        file_keys = self.settings.get("file_dialog", default={})
-
-        if matches_any(event, file_keys.get("mode_relative", ["R"])):
-            self._set_folder_list_mode("relative")
-            return True
-        if matches_any(event, file_keys.get("mode_history", ["H"])):
-            self._set_folder_list_mode("history")
-            return True
-        if matches_any(event, file_keys.get("mode_favourites", ["F"])):
-            self._set_folder_list_mode("favourites")
-            return True
-        if matches_any(event, file_keys.get("toggle_favourite", ["Ctrl+D"])):
-            self._toggle_favourite()
-            return True
-        if self._is_edit_location_key(event):
-            self.location_edit.setFocus()
-            self.location_edit.selectAll()
-            return True
-
-        # The tabs run Relative -> Favourites -> History left to right.
-        # Left/Right switch between them; Up/Down keep moving in the list.
-        if matches_any(event, "Left"):
-            self._step_folder_list_mode(-1)
-            return True
-        if matches_any(event, "Right"):
-            self._step_folder_list_mode(1)
-            return True
-
-        key = event.key()
-        if key in (Qt.Key_Return, Qt.Key_Enter):
-            if self.folder_list_ctrl.navigate():
-                return True
-        elif key == Qt.Key_Backspace:
-            if self.folder_list_ctrl.go_up(
-                    self.location_edit.text().strip()):
-                return True
-        return False
 
     # ------------------------------------------------------------------
     # Apply / Hide
@@ -800,7 +688,7 @@ class BrowsePanel(QWidget):
         return BrowsePanelState(
             folder_mode=self._folder_mode,
             folder_path=(
-                self.location_edit.text().strip()
+                self.folder_selector.path()
                 if self._folder_mode == "browse" else ""
             ),
             include_subfolders=self.include_subfolders_cb.isChecked(),

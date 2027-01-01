@@ -21,7 +21,7 @@ style. RGB-component variables (``*_RGB``) exist for painting code
 # ---------------------------------------------------------------------------
 # Base dark-blue background - used for every background, no variations.
 COLOR_BG = "#010b13"
-# Slightly lighter surface for small numeric inputs (the Browse dialog's
+# Slightly lighter surface for small numeric inputs (the Browse panel's
 # tag score field), so the field is actually visible on the dialog
 # background instead of blending into it.
 COLOR_INPUT_BG = "#0b1e2d"
@@ -106,7 +106,7 @@ DIALOG = " ".join([
     f"{{ color: {COLOR_TEXT_DISABLED}; "
     f"border-color: {COLOR_BORDER_DISABLED}; }}",
     f"QCheckBox::indicator:disabled {{ border-color: {COLOR_BORDER_DISABLED}; }}",
-    # A list inside a group box (e.g. the Browse dialog's folder list)
+    # A list inside a group box (e.g. the Browse panel's folder list)
     # inherits the frame from the group box - drop its own border so it
     # doesn't render a double frame; focus restores a bright border.
     "QGroupBox QListWidget { border: none; background: transparent; }",
@@ -114,7 +114,7 @@ DIALOG = " ".join([
     f"QLineEdit {{ background-color: {COLOR_BG}; color: {COLOR_TEXT}; "
     f"border: 1px solid {COLOR_BORDER}; border-radius: 3px; padding: 2px 4px; "
     f"selection-background-color: {COLOR_BORDER}; selection-color: {COLOR_TEXT}; }}",
-    # Numeric input (the Browse dialog's tag score field): a slightly
+    # Numeric input (the Browse panel's tag score field): a slightly
     # lighter surface than the dialog, so the field is clearly visible.
     f"QSpinBox {{ background-color: {COLOR_INPUT_BG}; color: {COLOR_TEXT}; "
     f"border: 1px solid {COLOR_BORDER}; border-radius: 3px; padding: 1px 2px; "
@@ -259,12 +259,12 @@ def _ts_link_style(bold=False, color=None):
 TS_LINK = _ts_link_style()
 # Timestamp-tag seek chip (active interval).
 ACTIVE_TS_LINK = _ts_link_style(bold=True)
-# Timestamp-tag chip whose tag score is below the Browse dialog's
-# "Filter by tag score" threshold - dimmed and skipped by next/previous.
+# Timestamp-tag chip whose tag score is below the Browse panel's
+# "Skip tags with score below" threshold - dimmed and skipped by next/previous.
 TS_LINK_DIM = _ts_link_style(color=COLOR_TEXT_DISABLED)
 
 # Small "+"/"-" score buttons next to a tag (video overlay and the
-# "Manage File Tags" window). Look like a smaller timestamp chip.
+# File Info Panel). Look like a smaller timestamp chip.
 SCORE_BUTTON = " ".join([
     f"QPushButton {{ color: {COLOR_TEXT}; background-color: {COLOR_BG_TRANSLUCENT}; "
     f"font-size: {FONT_SIZE_SMALL}px; font-weight: bold; padding: 0px 6px; "
@@ -310,8 +310,11 @@ TS_MORE = (
 # re-polish the style tree each time.
 FILE_TAG_ROW = f"color: {COLOR_TEXT};"
 
+# Muted occurrence count shown next to a tag name.
+TAG_COUNT = f"color: {COLOR_TEXT_MUTED};"
+
 # Row label of the tag(s) currently shown at the playback position in the
-# "Manage File Tags" window - mirrors the emphasized chip over the video.
+# File Info Panel - mirrors the emphasized chip over the video.
 FILE_TAG_ACTIVE = f"color: {COLOR_HOVER}; font-weight: bold;"
 
 # "[x]" selected-file indicator shown in the top-right corner.
@@ -376,16 +379,6 @@ BROWSE_PANEL = " ".join([
     f"QPushButton#browseModeButton:checked {{ "
     f"background-color: {COLOR_BORDER}; "
     f"border-color: {COLOR_BORDER_ACTIVE}; color: {COLOR_TEXT}; }}",
-    # Folder-list mode tabs.
-    "QTabBar#browseFolderTabs { background: transparent; }",
-    f"QTabBar#browseFolderTabs::tab {{ color: {COLOR_TEXT}; "
-    f"background-color: {COLOR_BG}; border: 1px solid {COLOR_BORDER}; "
-    "padding: 3px 8px; }",
-    f"QTabBar#browseFolderTabs::tab:selected {{ "
-    f"background-color: {COLOR_BORDER}; "
-    f"border-color: {COLOR_BORDER_ACTIVE}; }}",
-    f"QTabBar#browseFolderTabs::tab:hover {{ "
-    f"border-color: {COLOR_BORDER_ACTIVE}; }}",
     # Fixed footer with Apply / Hide.
     f"QFrame#browseFooter {{ background-color: {COLOR_BG}; "
     f"border: none; border-top: 1px solid {COLOR_BORDER}; }}",
@@ -404,6 +397,46 @@ BROWSE_PANEL = " ".join([
     "QScrollArea#browseSections QScrollBar::add-page:vertical, "
     "QScrollArea#browseSections QScrollBar::sub-page:vertical { "
     "background: transparent; }",
+])
+
+# ---------------------------------------------------------------------------
+# Tag Explorer panel (non-modal panel at the left edge, default key G)
+# ---------------------------------------------------------------------------
+TAG_EXPLORER_PANEL = " ".join([
+    f"QWidget#tagExplorerPanel {{ background-color: {COLOR_BG}; "
+    f"border: 1px solid {COLOR_BORDER}; }}",
+    # Recent / Popular / Alphabetical: only the background marks the
+    # pressed one (same look as the Browse panel's Current/Any/Browse).
+    f"QPushButton#tagExplorerModeButton {{ color: {COLOR_TEXT}; "
+    f"background-color: {COLOR_BG}; border: 1px solid {COLOR_BORDER}; "
+    "border-radius: 3px; padding: 4px 10px; text-decoration: none; }",
+    f"QPushButton#tagExplorerModeButton:hover {{ "
+    f"border-color: {COLOR_BORDER_ACTIVE}; }}",
+    f"QPushButton#tagExplorerModeButton:checked {{ "
+    f"background-color: {COLOR_BORDER}; "
+    f"border-color: {COLOR_BORDER_ACTIVE}; color: {COLOR_TEXT}; }}",
+    f"QFrame#tagExplorerFooter {{ background-color: {COLOR_BG}; "
+    f"border: none; border-top: 1px solid {COLOR_BORDER}; }}",
+    "QWidget#tagExplorerPanel QPushButton { text-decoration: none; }",
+    f"QListWidget#tagExplorerList {{ background-color: {COLOR_BG}; "
+    f"border: 1px solid {COLOR_BORDER}; border-radius: 3px; }}",
+    f"QListWidget#tagExplorerList:focus {{ "
+    f"border-color: {COLOR_BORDER_ACTIVE}; }}",
+])
+
+# ---------------------------------------------------------------------------
+# Folder selector (Relative / Favourites / History tabs + list + path)
+# ---------------------------------------------------------------------------
+FOLDER_SELECTOR = " ".join([
+    "QTabBar#folderSelectorTabs { background: transparent; }",
+    f"QTabBar#folderSelectorTabs::tab {{ color: {COLOR_TEXT}; "
+    f"background-color: {COLOR_BG}; border: 1px solid {COLOR_BORDER}; "
+    "padding: 3px 8px; }",
+    f"QTabBar#folderSelectorTabs::tab:selected {{ "
+    f"background-color: {COLOR_BORDER}; "
+    f"border-color: {COLOR_BORDER_ACTIVE}; }}",
+    f"QTabBar#folderSelectorTabs::tab:hover {{ "
+    f"border-color: {COLOR_BORDER_ACTIVE}; }}",
 ])
 
 # ---------------------------------------------------------------------------

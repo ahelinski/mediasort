@@ -139,16 +139,17 @@ created automatically at first launch if it does not exist).
 ### Selecting multiple files
 - `/` — selects or deselects the current file. The selection persists until
   the application is closed or the browsed file set changes (e.g. through
-  the Open/Browse dialog, `O`) — the selection from a previous set is not
-  carried over.
+  the Browse panel) — the selection from a previous set is not carried over.
 - When the current file is selected, an `[x]` marker appears in the
   top-right corner of the screen.
 - The copy/move dialog has an additional panel on the right side:
-  - **Operation context**: "Selected" (default) or "Current file" — decides
+  - **Operation context**: "Selected (N)" or "Current file" — decides
     whether `Enter`/`Alt+C`/`Alt+M` apply to all selected files or only to
-    the currently displayed one. If the "Selected" context is chosen but
-    nothing is actually selected, the operation defaults to the current file
-    (without an extra warning).
+    the currently displayed one. With files selected, "Selected (N)" is the
+    default; with nothing selected, "Current file" is the default and the
+    "Selected (0)" option is disabled. The radios stay in sync when "Invert
+    selection"/"Select all" changes the selection, so the chosen context
+    always matches the operation actually performed.
   - **Invert selection (i)** — selects all unselected files in the folder
     and deselects those selected so far.
   - **Select all (a)** — selects all files in the folder.
@@ -204,8 +205,8 @@ created automatically at first launch if it does not exist).
   the current frame; `Q` — to the **previous** one. It takes into account
   ALL timestamp tags in that file, regardless of their name (and when
   browsing by a specific tag — also timestamps of other tags, not only the
-  browsed one; when the "Filter timestamp tags" option of the Open/Browse
-  dialog is active — only the selected tags' timestamps). Navigation wraps
+  browsed one; when the Browse panel's "Jump to matching timestamp tags"
+  option is active — only the selected tags' timestamps). Navigation wraps
   at the ends of the tag list. Works only while watching a video.
 - **Skipping tagged fragments (`skip_tags`)** — the `skip_tags` list in
   `settings.json` (e.g. `["skip"]`) names timestamp tags that mark a
@@ -302,9 +303,10 @@ Detailed technical description and tests: `docs/plan-wycinanie-wideo.md`.
 
 ### File operation dialog (copy / move)
 
-This dialog serves only to copy and move files — browsing files (formerly
-the third action, "Open") has been moved into a separate Open/Browse dialog
-(`O`), described in the next section.
+This dialog serves only to copy and move files — browsing files is handled by
+the non-modal Browse panel (`B`), described below. Folder selection uses the
+same tabbed selector as the Browse panel (Relative / Favourites / History
+tabs, folder list and always-editable path field).
 
 - `C` — opens the dialog with the default action **Copy**.
 - `M` — opens the dialog with the default action **Move**.
@@ -324,33 +326,35 @@ the third action, "Open") has been moved into a separate Open/Browse dialog
   file.
 - After **moving** the dialog closes and the next file from the list is
   loaded automatically.
-- If the operation context is "Selected" but nothing is selected, the
-  operation defaults to the current file (see the "Selecting" section).
-- The `↑`/`↓` arrows — navigate the location list (the first entry is
-  selected by default).
-- Above the list there is a location field that normally mirrors the
-  selected entry of the list. Clicking it or pressing `F2` turns it into an
-  editable text field with the same value — you can type your own path
+- With nothing selected, the dialog automatically selects the **Current
+  file** context and the operation applies to the current file.
+- With focus in the folder list, `↑`/`↓` navigate the list, `←`/`→` switch
+  between the Relative / Favourites / History tabs without wrapping, and the
+  configured `R`/`H`/`F` bindings jump directly to those modes. The tabs can
+  also be clicked; the first entry is selected by default.
+- Below the tabs and list there is an always-editable path field that
+  mirrors the selected entry of the list. Clicking it or pressing `F2`
+  focuses the field and selects its text, so you can type your own path
   freely:
   - `Enter` confirms the change and immediately runs the dialog's default
     action (copy or move) with the typed value, regardless of the list
     selection,
-  - `Esc` cancels editing (the label returns to the previous value).
+  - `Esc` cancels the dialog.
   - After clicking Copy/Move the system tries to use exactly that value as
     the destination — if the folder does not exist, it offers to create it;
     if the path is invalid (e.g. points to an existing file instead of a
     folder), it shows an error and does not close the window.
-- Location list modes (`R`/`H`/`F` switch the mode):
-  - **Relative (R)** — shows the subfolders of the folder containing the
-    current file. The `...` entry goes one level up (hidden when at the
-    filesystem root). Selecting any subfolder and pressing `Enter` enters it
-    (and so on, arbitrarily deep).
-  - **History (H)** — up to 20 most recently used locations (newest first).
-    If the history is empty, the current file's folder is selected by
-    default.
+- Folder modes:
+  - **Relative (R)** — lists folders around the current file's folder. The
+    `...` entry goes one level up (hidden when at the filesystem root);
+    selecting a subfolder and pressing `Enter` enters it (arbitrarily deep)
+    and `Backspace` goes one level up.
   - **Favourites (F)** — a list of folders added manually by the user. The
     most recently used location is selected by default (if it is on the
     favourites list).
+  - **History (H)** — up to 20 most recently used locations (newest first).
+    If the history is empty, the current file's folder is selected by
+    default.
 - `Ctrl+D` (or the "Favourites +/-" button) — adds/removes the currently
   selected location from favourites (available in Relative and History
   modes; in Favourites mode it only allows removing an entry).
@@ -386,94 +390,82 @@ the third action, "Open") has been moved into a separate Open/Browse dialog
   trash therefore keeps its tags); entries pointing at files that are gone
   can be cleaned up with the "inaccessible files" check in `F10`.
 
-### Open / Browse dialog
+### Browse panel (`B`)
 
-A separate dialog (key `O`) for choosing **what to browse** — it replaces
-the old "Open" action of the copy/move dialog. It has three columns next to
-each other:
+The non-modal Browse panel at the left edge has four accordion sections
+and an **Apply** / **Hide** footer.
+Nothing is scanned until **Apply** (Force Apply, `Ctrl+Enter` by default),
+which builds the new file list and hides the panel; **Hide**, `B` or the
+cancel key closes it.
 
-1. **Folder** — works exactly like the location list in the copy/move dialog
-   (Relative/History/Favourites modes, `R`/`H`/`F`, subfolder navigation
-   via `Enter` in Relative mode, manual path editing via `F2`/clicking) —
-   with the difference that **nothing is selected by default**: choosing a
-   folder is optional. The "Clear folder" button clears the choice.
-   - Below the folder choice there is an **"Include subfolders"** checkbox —
-     when checked, the system also shows files from the subfolders of the
-     chosen folder (by default 1 level deep, to avoid scanning huge folder
-     trees). The depth can be changed in `settings.json` via
-     `browse_subfolder_depth` (0 = the folder itself only, 1 = folder +
-     immediate subfolders [default], 2 = also their subfolders, etc.).
-2. **Tag** — a list of all known tags, alphabetically, together with the
-   intermediate levels of branching tags (virtual ancestors, e.g.
-   `Projekt A.Test 1` when only `Projekt A.Test 1.Case 1` is stored);
-   selecting a parent matches its whole subtree. Above the list there is a
-   **filter field** (with per-level suggestions, like the tag fields
-   elsewhere): it hides every tag whose path does not contain the typed
-   text (case-insensitive). A tag is selected with a **single click** and
-   deselected with the next click; a selection **survives filtering** — a
-   picked tag that disappears from the list stays selected. You can select
-   **one or several** (Ctrl/Shift+click keeps the extended behaviour, or
-   none). The "Clear tag" button clears the choice. Below the list there is
-   a **"Union (OR)" / "Intersection (AND)"** toggle deciding how the
-   selected tags are combined. When the results are opened **by tag**, a
-   video starts at the **first timestamp-tagged moment** the selected tags
-   (their whole subtrees) tag on that file - a file carrying only a
-   whole-file tag still opens at 0:00. While the score filter is on, only
-   entries at or above the threshold determine that moment.
-3. **File type** — "Photos and videos" (default), "Photos only" or "Videos
-   only". Below there is a **"Filter timestamp tags"** checkbox: when
-   checked, at least one tag must be selected, and while a video plays only
-   the timestamp tags of the selected tags are shown on screen, while `E`/`Q`
-   navigation (previous/next mark) jumps only between them. Dialogs (e.g.
-   "File tags", `T`) still show all tags, without filtering. The filter
-   also covers the sub-tags of a selected branching path. The filter
-   stays active until the Open/Browse dialog is confirmed again (or another
-   folder is opened).
-   - Below it there is the **"Tag score filter:"** checkbox with a small
-     number field (default 1) in the same row. It is available at all times
-     and works on two levels:
-     - **without "Browse tag"** — the files are listed normally (folder
-       browsing), and the value is only remembered as the minimum score for
-       the video: tags scored below it are **dimmed** on the video overlay
-       and **skipped** by the `E`/`Q` navigation and by the tag-browse
-       (`Alt+T`) stepping;
-     - **with "Browse tag"** — in addition, files whose matching selected
-       tags are *all* scored below the value are dropped from the results.
-     - The option is session-scoped, like all other Browse dialog settings —
-       restarting the application resets it.
-   - At the top of the column there is the **"Sort by"** group (a framed
-     group with radio buttons, exactly like "File type" below it):
-     - **Name** (default) — file name, alphabetically; equal names are
-       ordered by their full path, so the order is always deterministic;
-     - **File size** — largest files first (missing sizes count as 0);
-     - **Tag score** — the file whose selected tag scored best comes first.
-       This option is available only while "Browse tag" is checked and at
-       least one tag is selected; if the tags or tag browsing disappear it
-       falls back to "Name". The chosen order is also remembered between
-       opens (session-scoped, like the other options).
+1. **Folder** — **Current** (the folder currently open), **Any** (all files
+   known to the tag database, without a disk scan) or **Browse** (choose a
+   folder with the same folder selector component as the Copy/Move dialog:
+   Relative/Favourites/History tabs, folder list and path field with the same
+   navigation keys). **Include subfolders** extends Current and Browse down
+   to `browse_subfolder_depth` levels (default 1; ignored for Any).
+2. **Tag** — type an existing tag path (suggestions appear after two
+   characters) and add it with `Enter` or a suggestion; selected tags have
+   `×` buttons and there is a **Clear all** action. A parent tag matches its
+   whole subtree; **OR** matches files carrying any selected tag and **AND**
+   requires all of them. Unknown text stays in the field.
+3. **Filter** — **Skip Images** / **Skip Videos** (mutually exclusive), **Skip
+   tags with score below** and **Skip not selected** (available with
+   Current/Any and a non-empty selection). The score threshold also dims
+   low-scored tags over the video and skips them in `E`/`Q` navigation.
+4. **Sort By** — **File name**, **File size** (largest first) or **Tag score**
+   (requires selected tags and falls back to File name). **Jump to matching
+   timestamp tags** (requires tags, on by default when first available): a
+   video starts at the first matching timestamp of any selected tag and
+   `E`/`Q` navigate only those selected tags.
 
-You must choose a **folder OR a tag** (both are allowed) — if both fields
-are empty, the "Open" button shows an error. Combining rules:
+The folder mode produces the base list; selected tags restrict it, and
+filters/sorting are applied on top. With **Any** and no tags, the result is
+every file known to the tag database.
 
-- **Folder only** (no tag) — shows all files from that folder (of the
-  relevant type).
-- **Tag only** (no folder) — shows files matching the selected tags across
-  the whole database, **regardless of the folder** they reside in (of the
-  relevant type). With several tags: **Union (OR)** mode shows files with
-  **any** of the selected tags, while **Intersection (AND)** mode only files
-  that have **all** selected tags (with one tag both modes give the same
-  result).
-- **Folder + tag** — shows only files that are simultaneously in that
-  folder **and** match the selected tag combination (intersection with the
-  folder).
+### Tag Explorer panel (`E`)
 
-A live "Found: N files" counter reflects the current selection. After
-confirming (`Enter` or the "Open" button) the application switches to the
-resulting file list — the usual `→`/`←`/`PgUp`/`PgDown` navigation,
-selection, filtering, etc. work on it exactly as with ordinary folder
-browsing (even if the result spans files from many different folders,
-because it comes from tag filtering). File selection is reset on each such
-switch.
+The non-modal Tag Explorer panel sits at the left edge, in the same place as
+the Browse panel: opening one hides the other. It is the planned replacement
+for the Manage All Tags window (`F9`, still available for now) and, like the
+other side panels, does not pause the video.
+
+- The **Recent / Popular / Alphabetical** buttons above the list choose the
+  order. Plain `Left`/`Right` switch between them without wrapping while the
+  tag list (or a mode button) has focus; in the Filter field they move the
+  text cursor. **Recent** puts the most recently added tags first,
+  **Popular** the tags with the most occurrences (every timestamp entry
+  counts separately, even within one file) and **Alphabetical** sorts
+  case-insensitively. Tags are branching paths: the list also shows virtual
+  parent paths, and a parent's count covers its whole subtree.
+- The **Filter** field only narrows the list (case-insensitive substring); it
+  never selects or adds a tag. It uses the shared tag selector in input-only
+  mode, so its suggestions merely fill the text; `Enter` moves focus to the
+  list, and `E`/`B` are typed normally in the field.
+- Every row shows the tag name, its occurrence count, a pencil (**edit**) and
+  a magnifier (**show the next occurrence**). The magnifier orders files by
+  their highest score for the tag, from highest to lowest (filename/path
+  breaks ties), starts at the top-scored file and keeps the panel open.
+  Within one file the whole-file entry comes first, then timestamps
+  ascending; consecutive clicks and the `→`/`←` arrows keep walking this
+  sequence and wrap around.
+- The bottom **Tag preview filters** — **Skip Images**, **Skip Videos**
+  (mutually exclusive) and **Skip tags with score below** with a number —
+  choose only which files/entries the magnifier and its tag-browse sequence
+  walk. They never change the tag list or its occurrence counts. Files are
+  always ordered by their highest score, and a changed filter or tag starts
+  again at the top-scored file.
+- The pencil opens an edit dialog with the tag's statistics: number of
+  tagged files, number of timestamp entries, and when it was added last. The
+  name field (the tag selector in input-only mode) accepts a new name, which
+  renames the tag and all its occurrences; picking an existing tag asks
+  whether to merge the two. Whole-file and timestamp entries keep their
+  timestamps and scores, and coinciding entries keep the higher score.
+  Renaming or deleting a parent path applies to its whole subtree. A small
+  trash button deletes the tag after confirming the number of occurrences;
+  **Save** and **Cancel** close the dialog.
+- **Hide**, `E` or the cancel key closes the panel unless a text field has
+  focus.
 
 ### Tag library
 
@@ -529,74 +521,42 @@ them.
   `Enter` (or the button) assigns the tag to the selected files or to the
   current file (depending on the context) — files already tagged with it are
   skipped without an error.
-- **`T` — Manage File Tags** — opens a window with a tag
-  text field, the list of recently used tags on the left (up/down arrows
-  select, filling the text field) and the list of the current file's tags on
-  the right (tags at video seconds shown as `{TAG} | {score} | {MM:SS}`). The text field
-  has the same tag autocomplete as the assign dialog (suggestions after two
-  typed characters, walked with `↓`/`↑`). The video is
-  automatically paused when this window opens and resumed when it closes
-  (unless the Play/Pause button below was used).
-  - `Enter` / the "Tag file" button — assigns the tag to the whole file.
-  - `Shift+Enter` / the "Timestamp tag" button (visible only for videos) —
-    assigns the tag to the current playback second.
-  - Each row ends with the same small icons as the "Manage All Tags" window:
-    - **`−` / `+`** — lower/raise the **score** of that entry by one. A score
-      belongs to one entry (a tag on one file, or a tag at one second of a
-      video) and defaults to 0; it is shown after the name once it differs
-      from 0, e.g. `Tag | 2 | 00:30`;
-    - **magnifier** (timestamp tags only) — jumps to that moment;
-    - **pencil** — opens the tag editor. It shows the entry's score with
-      pending `−` / `+` buttons (applied on **Save**), the tag name, and for
-      a timestamp tag the time (`mm:ss`) with `−1s` / `+1s` buttons in the
-      same row. A magnifier (timestamp tags only) jumps to the time
-      currently typed, and a trash button removes this entry from the file
-      immediately. Saving moves the entry to the new name/time (a rename or
-      a new time never resets the rating; on a collision the two entries
-      merge and the higher score is kept) and applies the pending score;
-    - **trash** — removes exactly that entry from the file (if the tag is
-      assigned to several different seconds of the same video, only the
-      chosen instance is removed, leaving the others untouched).
-  - The row(s) of the tag currently shown at the playback position are
-    **highlighted** (the same interval the video overlay emphasizes), and
-    the highlight follows the playback while the window is open.
-  - **Play / Pause** at the bottom controls the video.
-- While a video plays, all tags assigned to a specific time are visible in
-  the top-right corner, below the time information. Clicking a `{TAG} | {MM:SS}`
-  tag moves playback to the assigned second. Each chip shows the tag name and
-  its score (`Tag | 2 | 00:30`). While the mouse is over a tag, only that
-  tag gets a floating action strip with **`−`**, **`+`** and a **pencil**
-  (opening the same tag editor) after a **250 ms hover delay**. The strip
-  appears **below the label**, with its last button's right edge aligned to
-  the label's right edge. The row layout does not change and no tag moves.
-  Only **one tag at a time** shows a strip. Once the strip is visible, the
-  tag label stays **highlighted** and active while the pointer is anywhere
-  in the bounding rectangle of the whole label and all its buttons; leaving
-  that rectangle removes both the highlight and the strip immediately.
-  Clicking **`−`** or **`+`** does not close the strip: the score updates and
-  the strip stays open (under the same cursor position), so several points
-  can be added or removed in a row. For a short label the strip can extend
-  left under a neighbour; the active tag still wins while the pointer is
-  inside that rectangle. A chip whose score is below the minimum set in the
-  Open/Browse dialog is dimmed and skipped by the `E`/`Q` navigation. When more timestamp
-  tags exist than fit on screen (`max_visible_timestamp_tags`, default 20), a
-  **`...`** marker above/below the chips - shifted inwards from the right
-  edge by about five characters - shows that more tags wait in that
-  direction.
-- **Whole-file tags** are shown in the same top-right corner too, **above**
-  the timestamp chips (on photos and videos alike). They have the same
-  look - `Name` / `Name | 2` with `−` / `+` score buttons and the same
-  **pencil** button revealed on mouse-over; only the hovered tag shows its
-  strip, below its label. Their name does nothing when clicked (there is no
-  moment to seek to). They are laid out in a small grid: at most
-  `whole_file_tags_per_row` chips in each of at most `whole_file_tags_rows`
-  rows (both default 4); further tags are summarised by a `+N` marker. They
-  never count towards
-  `max_visible_timestamp_tags`, and the Open/Browse score filter dims them
-  the same way it dims timestamp chips.
-  - `Esc` / the "Close" button — closes the window.
+- **`T` — File Info Panel** — opens a non-modal panel at the right edge of
+  the screen, on top of the main window and covering the tag overlay. The
+  video keeps playing; the panel itself does not pause it. It has two
+  sections and a **Hide** button at the bottom:
+  - **File** — the current file's `Name:`, `Size:`, `Folder:`, `Created at:`
+    and `Updated at:` lines, one under another. Below them:
+    - **Move** / **Copy** — open the usual Move / Copy dialog limited to the
+      current file;
+    - **Delete** — asks whether to move the current file to the trash.
+    The three dialogs pause the video while they are open (the same
+    behaviour as the M / C / Delete shortcuts), and the panel follows the
+    new current file after a move or deletion.
+  - **Tags** — a tag field with the same per-level autocomplete as the
+    assign dialog (suggestions after two typed characters, walked with
+    `↓`/`↑`); it accepts existing tags and new names. Below it are the ten
+    most recently assigned tags, newest first; clicking one fills the field.
+    - `Enter` / **Tag** — assigns the typed tag to the whole file;
+    - `Shift+Enter` / **Timestamp** — assigns it at the current playback
+      second (the button is disabled for photos).
+    Below the buttons is the list of the current file's tags (whole-file
+    tags first; timestamp tags shown as `{TAG} | {score} | {MM:SS}`) with
+    these per-row actions:
+    - **`−` / `+`** — lower/raise the score of that entry by one; a score
+      defaults to 0 and is shown after the name once it is nonzero, e.g.
+      `Tag | 2 | 00:30`;
+    - **magnifier** — (timestamp tags only) jumps to that moment;
+    - **pencil** — opens the tag editor: name, time with `−1s`/`+1s`
+      buttons, pending score `−`/`+`, a magnifier for timestamp tags, and a
+      trash that removes the entry immediately;
+    - **trash** — removes exactly that entry from the file.
+    The row(s) of the tag at the current playback position are highlighted;
+    the highlight follows the playback.
+  - **Hide** closes the panel; `Esc` and `T` (outside the tag field) do the
+    same. `T` reopens it.
 - **`Alt+T` — browse by tag** — opens a dialog with the list of **recently
-  browsed tags** (separate from the Open/Browse dialog — this one shows each
+  browsed tags** (separate from the Browse panel — this one shows each
   OCCURRENCE of the tag separately, including timestamp marks in videos):
   you choose a tag (from the list or by typing), see its preview (first and
   last file + number of occurrences), and after confirming the application
@@ -617,7 +577,8 @@ them.
 
 ### Manage All Tags (`F9`)
 
-The standalone tag-management window. It opens with `F9` (pressing `F9`
+The earlier standalone tag-management window; the Tag Explorer panel (`E`)
+above is its planned replacement. It opens with `F9` (pressing `F9`
 again brings it to the front; `Esc` or the "Close" button closes it) and can
 stay open while you browse, so the magnifier and the arrow keys can walk
 through the tags. Every tag is listed with its number of entries, and each
@@ -625,16 +586,12 @@ row offers:
 
 - **the magnifier** — shows the next occurrence of the tag without closing
   the window. It walks through every file carrying the tag and every
-  timestamp in it, starting from where you are: the current file first (on
-  the current file the *first* timestamp is used, unless the playback
-  already sits exactly on one of the tag's timestamps, in which case the
-  *next* one is used), then the rest of the current folder (wrapping around
-  at its end), and only then the files from other folders; after the last
-  one the tour wraps around to the start. A file is entered at its *first*
-  timestamp — a timestamp wins over a plain whole-file tag on the same file,
-  and a file carrying only the whole-file tag is simply opened. The
-  application switches to tag-browse mode, so `→`/`←` keep walking the same
-  sequence afterwards.
+  timestamp in it, with files sorted by their highest score for the tag
+  (highest first; filename/path breaks ties). The first click starts at the
+  top-scored file; within one file a whole-file entry comes first, followed
+  by timestamps in ascending order, and after the last occurrence the tour
+  wraps around to the start. The application switches to tag-browse mode, so
+  `→`/`←` keep walking the same sequence afterwards.
 - **the trash** — deletes the tag and **all** of its entries from the
   database, after a confirmation. If that tag was being browsed or was
   shown in the timestamp overlay, the display is refreshed.
@@ -729,8 +686,11 @@ Keys are written in the Qt format, e.g. `"Right"`, `"Escape"`, `"Space"`,
 `"C"`, `"Alt+C"`, `"Ctrl+D"`. Mouse buttons are written as `"MouseLeft"`,
 `"MouseRight"`, `"MouseMiddle"`, `"MouseBack"`, `"MouseForward"`
 (optionally with a modifier, e.g. `"Ctrl+MouseLeft"`). Assigning a mouse
-button works for all configurable actions in the sections below. The video
-progress bar keeps left-button handling so that clicking it always seeks the
+button works for all configurable actions in the sections below. Mouse and
+wheel bindings act only while the pointer is over the main media window —
+clicking or scrolling in the Browse panel, Tag Explorer panel, dialogs and
+pop-up menus never pauses playback or navigates files. The video progress
+bar keeps left-button handling so that clicking it always seeks the
 material.
 
 ### Three sections, one priority rule
@@ -739,8 +699,9 @@ material.
   (regardless of whether a photo or a video is displayed).
 - **`video_keys`** — shortcuts active **only** while watching a video.
 - **`file_dialog`** — shortcuts active **only** while a dialog owns the
-  keyboard: copy/move and Open/Browse share `R`/`H`/`F`, `F2` and `Esc`;
-  the assign-tag dialog uses its `I`/`A` keys (invert/select all).
+  keyboard, or while the folder list in the Browse panel has focus: copy/move
+  and the Browse panel share `R`/`H`/`F`, `F2` and `Esc`; the assign-tag
+  dialog uses its `I`/`A` keys (invert/select all).
 
 **Priority rule**: if the same physical button is set in both
 `navigation_keys` and a context section (`video_keys`), the contextual
@@ -763,8 +724,8 @@ a photo and back, even when the arrows are busy seeking.
     "previous_section": ["Ctrl+Shift+Tab"],
     "show_copy_dialog": ["C"],
     "show_move_dialog": ["M"],
-    "show_browse_dialog": ["O"],
     "show_browse_panel": ["B"],
+    "show_tag_explorer_panel": ["E"],
     "toggle_select": ["/"],
     "trash_file": ["Delete"],
     "toggle_filter": ["F"],
@@ -839,6 +800,13 @@ the field. Selected tags can be removed one by one or with "Clear all tags".
 **OR** matches files carrying any selected tag; **AND** requires all of them.
 A selected parent tag matches its whole subtree.
 
+The **Tag Explorer panel** (`show_tag_explorer_panel`, default `E`) shares
+the left edge with the Browse panel: opening one hides the other. While it
+has focus it owns the keyboard; `Left`/`Right` switch its Recent / Popular /
+Alphabetical modes while the list (or a mode button) has focus, its Filter
+field accepts normal typing, and `E` hides it unless a text field has focus.
+`B` from the Tag Explorer switches back to Browse.
+
 **Force Apply** (`Ctrl+Enter`, the shared `file_dialog.confirm_action`
 binding) applies the panel settings from any focused control, including the
 tag and path fields and their suggestion popup. The same action runs the
@@ -893,8 +861,8 @@ your settings file, they are ordinary user entries — remove them if unwanted.
 
 You can also change the list of extensions treated as photos/videos
 (`image_extensions`, `video_extensions`), the history limit
-(`history_max_size`) and the subfolder search depth in the Open/Browse
-dialog (`browse_subfolder_depth`, default 1). How much a small photo may
+(`history_max_size`) and the subfolder search depth in the Browse panel
+(`browse_subfolder_depth`, default 1). How much a small photo may
 be enlarged to fill the screen is controlled by `image_max_zoom` (default
 `4.0` = 400%, see the Photos section above), and `skip_tags` (e.g.
 `["skip"]`) lists the timestamp tags whose fragments are jumped over
@@ -929,17 +897,22 @@ MediaSort/
     ├── cut_dialog.py              # "Cut fragment" dialog (X key)
     ├── thumbnails.py               # thumbnail generation (previews)
     ├── selection_preview.py        # selection summary widget
+    ├── folder_list.py              # low-level Relative/History/Favourites list logic
+    ├── folder_selector.py          # shared folder selector (tabs, list, path, shortcuts)
     ├── file_operation_dialog.py   # copy/move dialog + selection
     ├── tags_db.py                  # local tag database (SQLite)
     ├── tag_hierarchy.py            # branching tags: paths, subtree lookups, per-level suggestions
     ├── tag_assign_dialog.py        # tag assignment dialog (Ctrl+T)
     ├── tag_suggestions.py          # tag autocomplete popup for the tagging dialogs
-    ├── tag_selector.py             # reusable multi-tag selector (field, list, OR/AND)
-    ├── tag_management_dialog.py    # Manage File Tags (T): rows with icons, edit form
+    ├── tag_selector.py             # reusable tag input/selector (Browse multi-select; File Info / Tag Explorer input-only)
+    ├── file_info_panel.py          # File Info Panel (T): file metadata, tags, file actions
+    ├── tag_editor.py               # shared tag entry editor (name, score, timestamp)
     ├── tag_browse_dialog.py        # browsing files by tag (Alt+T)
     ├── db_management_dialog.py     # database tools: compact, CSV, folder export/import (F10)
     ├── browse_query.py             # folder/DB queries, tag filtering and sorting
     ├── browse_panel.py             # non-modal Browse panel (B): accordion + sections
+    ├── tag_explorer_panel.py       # non-modal Tag Explorer panel (E): modes, filter, edit/delete, magnifier
+    ├── tag_edit_dialog.py          # edit tag dialog: statistics, rename/merge, delete
     ├── shortcuts_dialog.py         # keyboard-shortcut reference window (F1)
     ├── folder_export.py            # export/import a whole folder's tag data (relative paths)
     ├── manage_tags_dialog.py       # Manage All Tags (F9): browse/delete/merge + Play-Pause

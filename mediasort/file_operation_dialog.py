@@ -19,16 +19,15 @@ import shutil
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QListWidget,
-    QLineEdit, QPushButton, QLabel, QMessageBox, QGroupBox, QRadioButton,
-    QButtonGroup, QInputDialog
+    QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QMessageBox,
+    QGroupBox, QRadioButton, QButtonGroup, QInputDialog
 )
 from PySide6.QtCore import Qt, QEvent
 from PySide6.QtGui import QKeyEvent, QMouseEvent
 
 from .key_utils import install_shortcuts, matches_any, shortcut_label
 from .file_scanner import scan_media
-from .folder_list import FolderListController
+from .folder_selector import FolderSelectorComponent
 from .i18n import tr
 from . import styles
 from .selection_preview import SelectionPreviewWidget
@@ -96,19 +95,27 @@ class FileOperationDialog(QDialog):
             self._perform_default_action,
         )
 
-        # Shared folder-list browsing (Relative / History / Favourites).
-        self.folder_list_ctrl = FolderListController(
-            self.list_widget, self.mode_label, self.settings,
-            mode_label_key="file_dialog.mode_label",
-        )
-        self.folder_list_ctrl.on_select = self._on_folder_selected
+        # The folder selector owns its internal key filter; install this
+        # dialog's filter afterwards so host shortcuts run first and the
+        # folder-specific keys are delegated to the component.  The dialog
+        # keeps its historical window-wide folder shortcuts via the
+        # component's include_navigation=False mode.
+        for widget in (
+            self.folder_selector.list_widget,
+            self.folder_selector.location_edit,
+            self.folder_selector.tabs,
+        ):
+            widget.installEventFilter(self)
+
         # Relative mode lists the folders at the same level as the current
         # file's folder and auto-selects the current folder itself.
-        self.folder_list_ctrl.set_context(Path(self.current_file).resolve().parent)
-        self.folder_list_ctrl.reload()
+        self.folder_selector.set_context(
+            Path(self.current_file).resolve().parent
+        )
+        self.folder_selector.reload()
 
         self._refresh_selection_ui()
-        if self.list_widget.currentItem() is None:
+        if self.folder_selector.list_widget.currentItem() is None:
             # A non-empty list already fills the location edit (and with it
             # the folder preview) via the selection callback; this covers
             # the edge case where the list has no items at all.
@@ -155,34 +162,22 @@ class FileOperationDialog(QDialog):
         info.setStyleSheet(styles.DIALOG)
         layout.addWidget(info)
 
-        # 2. Folder list (Relative / History / Favourites) - owned by the
-        # shared FolderListController.  Takes the remaining vertical space.
-        self.list_widget = QListWidget(self)
-        # Selection change / activation wiring lives in FolderListController.
-        self.list_widget.installEventFilter(self)
-        layout.addWidget(self.list_widget, 1)
-
-        # 3. Mode info label below the list.
-        self.mode_label = QLabel(self)
-        layout.addWidget(self.mode_label)
-
-        # 4. Destination path below the mode label: a permanently visible,
-        # editable field.  It mirrors the selected list item, but the user
-        # can type any path into it; typed edits never propagate back to
-        # the list.
-        self.location_edit = QLineEdit(self)
-        self.location_edit.setPlaceholderText(tr("file_dialog.location_placeholder"))
-        self.location_edit.setToolTip(tr("file_dialog.location_tooltip"))
-        self.location_edit.installEventFilter(self)
-        # Let QLineEdit handle Return itself and react to its dedicated
-        # signal.  This is more reliable than relying on the dialog-level
-        # event filter: Return can otherwise be consumed by the focused
-        # line edit before it reaches the dialog.
-        self.location_edit.returnPressed.connect(self._perform_edited_location)
-        # Keep the "Folder" preview in sync with whatever the field holds
-        # right now - list selections write into it, manual edits too.
-        self.location_edit.textChanged.connect(lambda _: self._refresh_folder_preview())
-        layout.addWidget(self.location_edit)
+        # 2. Shared folder selector (mode tabs, folder list, path field).
+        self.folder_selector = FolderSelectorComponent(
+            self.settings, self,
+            location_placeholder=tr("file_dialog.location_placeholder"),
+            location_tooltip=tr("file_dialog.location_tooltip"),
+        )
+        self.folder_selector.pathChanged.connect(
+            lambda _path: self._refresh_folder_preview()
+        )
+        self.folder_selector.pathSubmitted.connect(
+            self._perform_edited_location
+        )
+        self.folder_selector.enterPressed.connect(
+            self._perform_default_action
+        )
+        layout.addWidget(self.folder_selector, 1)
 
         btn_row = QHBoxLayout()
         self.copy_btn = QPushButton(tr("file_dialog.copy_btn", **self._shortcuts), self)
@@ -190,7 +185,7 @@ class FileOperationDialog(QDialog):
         self.fav_btn = QPushButton(tr("file_dialog.fav_btn"), self)
         self.copy_btn.clicked.connect(lambda: self._perform("copy"))
         self.move_btn.clicked.connect(lambda: self._perform("move"))
-        self.fav_btn.clicked.connect(self._toggle_favourite_current)
+        self.fav_btn.clicked.connect(self.folder_selector.toggle_favourite)
         default_buttons = {"copy": self.copy_btn, "move": self.move_btn}
         default_buttons.get(self.default_action, self.copy_btn).setDefault(True)
         btn_row.addWidget(self.copy_btn)
@@ -211,13 +206,16 @@ class FileOperationDialog(QDialog):
         context_layout = QVBoxLayout(context_box)
         self.context_selected_radio = QRadioButton(tr("file_dialog.context_selected"), context_box)
         self.context_current_radio = QRadioButton(tr("file_dialog.context_current"), context_box)
-        self.context_selected_radio.setChecked(True)  # default per spec
         group = QButtonGroup(self)
         group.addButton(self.context_selected_radio)
         group.addButton(self.context_current_radio)
         context_layout.addWidget(self.context_selected_radio)
         context_layout.addWidget(self.context_current_radio)
         layout.addWidget(context_box)
+        # Whether the "Selected" context was available on the previous
+        # refresh.  It starts unavailable so the first refresh chooses the
+        # context matching the actual selection.
+        self._selected_context_available = False
 
         action_row = QHBoxLayout()
         self.invert_btn = QPushButton(tr("file_dialog.invert_btn", **self._shortcuts), self)
@@ -242,23 +240,13 @@ class FileOperationDialog(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.list_widget.setFocus()
-
-    # ------------------------------------------------------------------
-    # Destination folder list (Relative / History / Favourites) - owned
-    # by the shared FolderListController.
-    # ------------------------------------------------------------------
-    def _on_folder_selected(self, path):
-        # Picking a list row overwrites whatever the location edit holds
-        # (the list is authoritative while a row is being selected).  The
-        # reverse never happens: manual edits leave the list untouched.
-        self.location_edit.setText(path)
+        self.folder_selector.focus_list()
 
     def _selected_path(self):
-        """Current destination path.  The location edit is the single
-        source of truth: list selections write into it, manual edits stay
-        in it, and the copy/move always reads it."""
-        return self.location_edit.text().strip()
+        """Current destination path.  The selector's path field is the
+        single source of truth: list selections write into it, manual edits
+        stay in it, and the copy/move always reads it."""
+        return self.folder_selector.path()
 
     def _destination_path(self):
         """Return the path the operation must use right now.
@@ -267,13 +255,6 @@ class FileOperationDialog(QDialog):
         came from the list selection or was typed by the user.
         """
         return self._selected_path()
-
-    # -- custom location editing ----------------------------------------
-    # The location edit is always visible, so "editing" is simply focusing
-    # the field and typing over whatever it currently holds.
-    def _begin_edit_location(self):
-        self.location_edit.setFocus()
-        self.location_edit.selectAll()
 
     def _perform_edited_location(self):
         """Use the typed path as the destination and run the default action."""
@@ -292,16 +273,6 @@ class FileOperationDialog(QDialog):
                 items = scan_media(str(folder), image_exts, video_exts)
         self.folder_preview.set_items(items)
 
-    def _toggle_favourite_current(self):
-        path = self._selected_path()
-        if not path:
-            return
-        if self.settings.is_favourite(path):
-            self.settings.remove_favourite(path)
-        else:
-            self.settings.add_favourite(path)
-        self.folder_list_ctrl.reload(select_path=path)
-
     # ------------------------------------------------------------------
     # Multi-file selection panel
     # ------------------------------------------------------------------
@@ -319,6 +290,21 @@ class FileOperationDialog(QDialog):
         self.context_selected_radio.setText(tr("file_dialog.context_selected_count", count=len(selected_items)))
         self.context_current_radio.setText(tr("file_dialog.context_current"))
 
+        # Keep the radio buttons aligned with what an operation will really
+        # act on: with no selection "Selected (0)" is unavailable and
+        # "Current file" is the active context.  When files appear for the
+        # first time, switch to "Selected"; later changes only enable or
+        # disable the option so an explicit user choice is preserved.
+        has_selection = bool(selected_items)
+        was_available = self._selected_context_available
+        self.context_selected_radio.setEnabled(has_selection)
+        if has_selection:
+            if not was_available:
+                self.context_selected_radio.setChecked(True)
+        else:
+            self.context_current_radio.setChecked(True)
+        self._selected_context_available = has_selection
+
     def _invert_selection(self):
         all_paths = {p for p, _k in self.media_items}
         self.selected_paths.symmetric_difference_update(all_paths)
@@ -330,7 +316,9 @@ class FileOperationDialog(QDialog):
         self._refresh_selection_ui()
 
     def _operation_context(self):
-        return "selected" if self.context_selected_radio.isChecked() else "current"
+        if self.context_selected_radio.isChecked() and self._selected_items():
+            return "selected"
+        return "current"
 
     # ------------------------------------------------------------------
     # Copy / Move
@@ -510,6 +498,9 @@ class FileOperationDialog(QDialog):
     # ------------------------------------------------------------------
     def eventFilter(self, obj, event):
         if event.type() == QEvent.KeyPress and isinstance(event, QKeyEvent):
+            if (self.folder_selector.is_folder_list_target(obj)
+                    and self.folder_selector.handle_key(event)):
+                return True
             if self._handle_dialog_key(event, obj):
                 return True
         elif event.type() == QEvent.MouseButtonPress and isinstance(event, QMouseEvent):
@@ -525,10 +516,11 @@ class FileOperationDialog(QDialog):
     def _handle_dialog_key(self, event, focused_obj) -> bool:
         file_dialog_keys = self.settings.get("file_dialog", default={})
 
-        # While the location edit has focus, let QLineEdit process text
-        # input normally.  Enter performs the default action using the
-        # field's current value; Escape cancels the whole dialog.
-        if focused_obj is self.location_edit:
+        # While the path field has focus, let QLineEdit process text input
+        # normally.  Mouse clicks must not be treated as key presses here.
+        if focused_obj is self.folder_selector.location_edit:
+            if not isinstance(event, QKeyEvent):
+                return False
             if event.key() in (Qt.Key_Return, Qt.Key_Enter):
                 self._perform_default_action()
                 return True
@@ -544,8 +536,7 @@ class FileOperationDialog(QDialog):
             self._perform_default_action()
             return True
 
-        if matches_any(event, file_dialog_keys.get("edit_location", ["F2"])):
-            self._begin_edit_location()
+        if self.folder_selector.handle_key(event, include_navigation=False):
             return True
         if matches_any(event, file_dialog_keys.get("copy", ["Alt+C"])):
             self._perform("copy")
@@ -553,20 +544,8 @@ class FileOperationDialog(QDialog):
         if matches_any(event, file_dialog_keys.get("move", ["Alt+M"])):
             self._perform("move")
             return True
-        if matches_any(event, file_dialog_keys.get("toggle_favourite", ["Ctrl+D"])):
-            self._toggle_favourite_current()
-            return True
         if matches_any(event, file_dialog_keys.get("cancel", ["Escape"])):
             self.reject()
-            return True
-        if matches_any(event, file_dialog_keys.get("mode_relative", ["R"])):
-            self.folder_list_ctrl.set_mode("relative")
-            return True
-        if matches_any(event, file_dialog_keys.get("mode_history", ["H"])):
-            self.folder_list_ctrl.set_mode("history")
-            return True
-        if matches_any(event, file_dialog_keys.get("mode_favourites", ["F"])):
-            self.folder_list_ctrl.set_mode("favourites")
             return True
         if matches_any(event, file_dialog_keys.get("invert_selection", ["I"])):
             self._invert_selection()
@@ -576,12 +555,6 @@ class FileOperationDialog(QDialog):
             return True
 
         if isinstance(event, QKeyEvent) and event.key() in (Qt.Key_Return, Qt.Key_Enter):
-            if self.folder_list_ctrl.mode == "relative" and self.folder_list_ctrl.navigate():
-                # Descend into (or ascend out of, via '...') the selected
-                # folder instead of performing the copy/move/open action -
-                # this is what lets the user go back down after using
-                # '...' to go up.
-                return True
             self._perform_default_action()
             return True
 

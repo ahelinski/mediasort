@@ -131,13 +131,16 @@ class TagAssignDialog(QDialog):
         context_layout = QVBoxLayout(context_box)
         self.context_selected_radio = QRadioButton(tr("tag_assign.context_selected"), context_box)
         self.context_current_radio = QRadioButton(tr("tag_assign.context_current"), context_box)
-        self.context_selected_radio.setChecked(True)
         group = QButtonGroup(self)
         group.addButton(self.context_selected_radio)
         group.addButton(self.context_current_radio)
         context_layout.addWidget(self.context_selected_radio)
         context_layout.addWidget(self.context_current_radio)
         layout.addWidget(context_box)
+        # Whether the "Selected" context was available on the previous
+        # refresh.  It starts unavailable so the first refresh chooses the
+        # context matching the actual selection.
+        self._selected_context_available = False
 
         action_row = QHBoxLayout()
         self.invert_btn = QPushButton(tr("tag_assign.invert_btn", **self._shortcuts), self)
@@ -245,6 +248,21 @@ class TagAssignDialog(QDialog):
         self.remaining_preview.set_items(remaining_items)
         self.context_selected_radio.setText(tr("tag_assign.context_selected_count", count=len(selected_items)))
 
+        # Keep the radio buttons aligned with what an operation will really
+        # act on: with no selection "Selected (0)" is unavailable and
+        # "Current file" is the active context.  When files appear for the
+        # first time, switch to "Selected"; later changes only enable or
+        # disable the option so an explicit user choice is preserved.
+        has_selection = bool(selected_items)
+        was_available = self._selected_context_available
+        self.context_selected_radio.setEnabled(has_selection)
+        if has_selection:
+            if not was_available:
+                self.context_selected_radio.setChecked(True)
+        else:
+            self.context_current_radio.setChecked(True)
+        self._selected_context_available = has_selection
+
     def _invert_selection(self):
         all_paths = {p for p, _k in self.media_items}
         self.selected_paths.symmetric_difference_update(all_paths)
@@ -256,7 +274,9 @@ class TagAssignDialog(QDialog):
         self._refresh_selection_ui()
 
     def _operation_context(self):
-        return "selected" if self.context_selected_radio.isChecked() else "current"
+        if self.context_selected_radio.isChecked() and self._selected_items():
+            return "selected"
+        return "current"
 
     # ------------------------------------------------------------------
     # Assign action

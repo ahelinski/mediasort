@@ -1,13 +1,12 @@
-"""Manage tags window, opened from the database management window (F10).
+"""Manage tags window (F9).
 
 Lists every tag of the database with its number of entries and gives each
 one three actions:
 
   * the magnifier (🔍-like icon drawn in icons.py) shows the next
-    occurrence of that tag - it starts from the currently displayed file
-    and continues with the current folder before moving to other folders
-    (see MainWindow.goto_tag_instance). The window stays open while the
-    file behind it changes;
+    occurrence of that tag - files are ordered by their highest score for
+    the tag, from highest to lowest (see MainWindow.goto_tag_instance).
+    The window stays open while the file behind it changes;
   * the trash deletes the tag and all of its entries from the database,
     after a confirmation;
   * clicking the tag name adds it to the "source tags" selection used by

@@ -29,7 +29,7 @@ Schema:
       score is the entry's rating (default 0); one score belongs to one
       entry, i.e. to a tag on one file - or, for a timestamp tag, to one
       second of that file. It powers the "+"/"-" buttons of the tag
-      windows and the Browse dialog's sort/filter by tag score.
+      windows and the Browse panel's sort/filter by tag score.
 """
 import csv
 import errno
@@ -308,7 +308,7 @@ class TagsDatabase:
     def max_tag_scores(self, name):
         """Return ``{file_path: highest_score}`` for `name` and every tag
         below it (whole-file and timestamp entries alike) - used by the
-        Browse dialog's "sort/filter by tag score" options."""
+        Browse panel's "sort/filter by tag score" options."""
         ids = self._subtree_tag_ids(self.normalize_tag(name))
         if not ids:
             return {}
@@ -340,7 +340,7 @@ class TagsDatabase:
         """Move ONE entry (tag + file + timestamp) to a new name and/or
         timestamp, keeping its score.
 
-        Used by the "Manage File Tags" edit form: renaming a tag or changing
+        Used by the tag editor form: renaming a tag or changing
         its time must not reset its rating. When an entry with the new
         name/time already exists on that file, the two are merged and the
         higher score is kept.
@@ -562,7 +562,7 @@ class TagsDatabase:
 
     def all_tags(self):
         """Return every known tag name, sorted alphabetically (case
-        insensitive) - used for the Open/Browse dialog's tag list."""
+        insensitive) - used by tag fields and tag selectors."""
         cur = self.conn.execute("SELECT name FROM tags ORDER BY name COLLATE NOCASE ASC")
         return [r["name"] for r in cur.fetchall()]
 
@@ -582,8 +582,7 @@ class TagsDatabase:
         """Return the sorted list of DISTINCT file paths carrying `name` or
         any tag below it, anywhere (whole-file or any timestamp) - each
         file listed once, regardless of how many timestamp tags it has.
-        Used by the Open/Browse dialog's "tag only" / "folder + tag"
-        filtering."""
+        Used by the Browse panel's tag filtering."""
         ids = self._subtree_tag_ids(self.normalize_tag(name))
         if not ids:
             return []
@@ -813,6 +812,124 @@ class TagsDatabase:
             """
         )
         return {r["name"]: r["n"] for r in cur.fetchall()}
+
+    def tag_exists(self, name):
+        """True when `name` exists as a stored tag or as a virtual ancestor
+        of a stored tag (the paths offered by :meth:`tag_paths`)."""
+        key = self.tag_key(name)
+        if not key:
+            return False
+        if self._find_tag_id(name) is not None:
+            return True
+        pattern = (
+            key.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            + ".%"
+        )
+        row = self.conn.execute(
+            "SELECT 1 FROM tags WHERE name_key LIKE ? ESCAPE '\\' LIMIT 1",
+            (pattern,),
+        ).fetchone()
+        return row is not None
+
+    def tag_overview(self):
+        """Return list ordering metrics for every tag path.
+
+        Covers every stored tag plus its intermediate ("virtual") ancestors.
+        Each dict has:
+
+          * ``name`` - the display path;
+          * ``direct`` - entries stored directly on the real tag (0 for a
+            virtual ancestor);
+          * ``entries`` - all entries in the subtree - whole-file and
+            timestamp entries alike, each timestamp being a separate entry;
+          * ``timestamps`` - timestamp entries in the subtree;
+          * ``last_assigned`` - newest ``last_assigned_at`` in the subtree;
+          * ``real`` - whether a ``tags`` row exists for exactly this path.
+
+        Used by the Tag Explorer panel for its Recent / Popular /
+        Alphabetical ordering and its occurrence counts.
+        """
+        cur = self.conn.execute(
+            """
+            SELECT t.name AS name, t.last_assigned_at AS last_assigned_at,
+                   COUNT(a.id) AS entries,
+                   COUNT(CASE WHEN a.timestamp_sec != ? THEN 1 END) AS timestamps
+            FROM tags t
+            LEFT JOIN tag_assignments a ON a.tag_id = t.id
+            GROUP BY t.id, t.name, t.last_assigned_at
+            """,
+            (WHOLE_FILE_MARKER,),
+        )
+        nodes = {}
+        for row in cur.fetchall():
+            name = row["name"]
+            parts = tag_hierarchy.segments(name)
+            direct = int(row["entries"])
+            stamps = int(row["timestamps"])
+            last = float(row["last_assigned_at"] or 0.0)
+            for depth in range(1, len(parts) + 1):
+                key = ".".join(part.casefold() for part in parts[:depth])
+                node = nodes.get(key)
+                if node is None:
+                    node = {
+                        "name": ".".join(parts[:depth]),
+                        "direct": 0,
+                        "entries": 0,
+                        "timestamps": 0,
+                        "last_assigned": 0.0,
+                        "real": False,
+                    }
+                    nodes[key] = node
+                node["entries"] += direct
+                node["timestamps"] += stamps
+                if last > node["last_assigned"]:
+                    node["last_assigned"] = last
+                if depth == len(parts):
+                    node["real"] = True
+                    node["direct"] += direct
+                    node["name"] = name
+        return sorted(
+            nodes.values(),
+            key=lambda node: (node["name"].casefold(), node["name"]),
+        )
+
+    def tag_stats(self, name):
+        """Statistics for a tag path, covering its whole subtree.
+
+        ``files`` counts distinct tagged file paths; ``timestamps`` counts
+        timestamp entries (a whole-file tag does not count as one);
+        ``entries`` counts every entry; ``last_assigned`` is the newest
+        ``last_assigned_at`` among the tag rows in the subtree, or 0 when
+        nothing was ever assigned.
+        """
+        ids = self._subtree_tag_ids(self.normalize_tag(name))
+        if not ids:
+            return {
+                "files": 0, "entries": 0, "timestamps": 0,
+                "last_assigned": 0.0,
+            }
+        placeholders = ",".join("?" * len(ids))
+        row = self.conn.execute(
+            f"""
+            SELECT COUNT(DISTINCT a.file_path) AS files,
+                   COUNT(a.id) AS entries,
+                   COUNT(CASE WHEN a.timestamp_sec != ? THEN 1 END) AS timestamps
+            FROM tag_assignments a
+            WHERE a.tag_id IN ({placeholders})
+            """,
+            (WHOLE_FILE_MARKER, *ids),
+        ).fetchone()
+        last = self.conn.execute(
+            f"SELECT MAX(last_assigned_at) AS last FROM tags "
+            f"WHERE id IN ({placeholders})",
+            ids,
+        ).fetchone()["last"]
+        return {
+            "files": int(row["files"] or 0),
+            "entries": int(row["entries"] or 0),
+            "timestamps": int(row["timestamps"] or 0),
+            "last_assigned": float(last or 0.0),
+        }
 
     def merge_tags(self, source_tags, target_tag):
         """Merge (or rename) tags: every entry of each source tag moves to

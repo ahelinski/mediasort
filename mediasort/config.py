@@ -40,8 +40,8 @@ DEFAULT_SETTINGS = {
         "previous_section": ["Ctrl+Shift+Tab"],
         "show_copy_dialog": ["C"],
         "show_move_dialog": ["M"],
-        "show_browse_dialog": ["O"],
         "show_browse_panel": ["B"],
+        "show_tag_explorer_panel": ["E"],
         "toggle_select": ["/", "MouseMiddle"],
         "trash_file": ["Delete"],
         "toggle_filter": ["F"],
@@ -121,7 +121,7 @@ DEFAULT_SETTINGS = {
     # default in the cut dialog.
     "cut_clean_file": False,
     # How many levels of subfolders "Uwzglednij podfoldery" descends into
-    # in the Open/Browse dialog (0 = folder only, 1 = folder + immediate
+    # in the Browse panel (0 = folder only, 1 = folder + immediate
     # subfolders, 2 = also their subfolders, etc.). Kept small by default
     # to avoid scanning huge trees.
     "browse_subfolder_depth": 1,

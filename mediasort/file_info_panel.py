@@ -7,7 +7,7 @@ Non-modal right-side panel for the current file.  It has two sections:
 * **Tags** - a tag field (with suggestions and support for new names), the
   ten most recently used tags, Tag / Timestamp buttons (also Enter /
   Shift+Enter), and the current file's tags with the same per-entry actions
-  as the old Manage File Tags window.
+  as the tag overlay.
 
 The panel is a separate tool window, like the Browse panel on the left, and
 does not pause the video.  Tag changes and file actions are requested via
@@ -388,7 +388,7 @@ class FileInfoPanel(QWidget):
             return
         tags = self.tags_db.file_tags_scored(self._current_file)
         # Whole-file tags first alphabetically, then timestamp tags by time
-        # and name (the same order as the old Manage File Tags window).
+        # and name.
         tags.sort(key=lambda tag: (
             0 if tag[1] is None else 1,
             tag[1] if tag[1] is not None else 0,

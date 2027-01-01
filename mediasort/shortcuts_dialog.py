@@ -32,8 +32,8 @@ _SOURCE_BUILTIN = "builtin"
 _NAV_ACTIONS = (
     "quit", "next", "prev",
     "next_section", "previous_section",
-    "show_copy_dialog", "show_move_dialog", "show_browse_dialog",
-    "show_browse_panel",
+    "show_copy_dialog", "show_move_dialog",
+    "show_browse_panel", "show_tag_explorer_panel",
     "toggle_select", "trash_file", "toggle_filter",
     "show_tag_selected_dialog", "show_manage_tags_dialog",
     "show_manage_all_tags_dialog", "show_browse_tag_dialog",
@@ -69,11 +69,15 @@ _FILE_ACTIONS = (
 # Fixed shortcuts handled directly in dialog code.  The second item is the
 # key shown in the "Shortcuts" column.
 _BUILTIN_ACTIONS = (
-    ("file_operation_enter", "Enter"),
-    ("browse_enter", "Enter"),
-    ("tag_manage_file", "Enter"),
-    ("tag_manage_timestamp", "Shift+Enter"),
-    ("tag_manage_close", "Esc"),
+    ("folder_selector_enter", "Enter"),
+    ("folder_selector_tabs", "Left / Right"),
+    ("folder_selector_back", "Backspace"),
+    ("tag_explorer_modes", "Left / Right"),
+    ("tag_edit_save", "Enter"),
+    ("tag_edit_cancel", "Esc"),
+    ("file_info_tag", "Enter"),
+    ("file_info_timestamp", "Shift+Enter"),
+    ("file_info_hide", "Esc"),
     ("tag_assign_enter", "Enter"),
     ("tag_assign_cancel", "Esc"),
     ("tag_browse_enter", "Enter"),

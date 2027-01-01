@@ -25,12 +25,13 @@ and their virtual ancestors, matching the branching-tag model used
 elsewhere.  The magnifier preview always orders its files by their highest
 score for the tag, from highest to lowest.
 """
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QKeyEvent
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
-    QSizePolicy, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
+    QSizePolicy, QSpinBox, QStyle, QStyledItemDelegate, QTextEdit, QToolTip,
+    QVBoxLayout, QWidget,
 )
 
 from . import icons, styles
@@ -48,10 +49,167 @@ _MODE_KEYS = {
     "alphabetical": "tag_explorer.mode.alphabetical",
 }
 _TEXT_ENTRY_TYPES = (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)
+_TAG_ROW_HEIGHT = 28
+_ACTION_SIZE = 24
 
 
 def _is_text_entry(widget):
     return isinstance(widget, _TEXT_ENTRY_TYPES)
+
+
+class _TagRowDelegate(QStyledItemDelegate):
+    """Paint a tag row without creating a widget per item.
+
+    The row shows the tag path, its occurrence count and the two icon
+    actions.  Only the visible rows are painted, and the icons are drawn
+    from one cached pair of QIcons for the whole list.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._edit_icon = icons.pencil_icon()
+        self._show_icon = icons.magnifier_icon()
+
+    def sizeHint(self, option, index):
+        return QSize(0, _TAG_ROW_HEIGHT)
+
+    @staticmethod
+    def action_rects(rect):
+        top = rect.top() + max(0, (rect.height() - _ACTION_SIZE) // 2)
+        show_rect = QRect(
+            rect.right() - _ACTION_SIZE - 1, top,
+            _ACTION_SIZE, _ACTION_SIZE,
+        )
+        edit_rect = QRect(
+            show_rect.left() - _ACTION_SIZE, top,
+            _ACTION_SIZE, _ACTION_SIZE,
+        )
+        return edit_rect, show_rect
+
+    def paint(self, painter, option, index):
+        rect = option.rect
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        painter.save()
+        if selected:
+            painter.fillRect(rect, QColor(styles.COLOR_BORDER))
+
+        edit_rect, show_rect = self.action_rects(rect)
+        self._edit_icon.paint(
+            painter, edit_rect, Qt.AlignCenter,
+            QIcon.Mode.Normal, QIcon.State.Off,
+        )
+        self._show_icon.paint(
+            painter, show_rect, Qt.AlignCenter,
+            QIcon.Mode.Normal, QIcon.State.Off,
+        )
+
+        name = str(index.data(Qt.UserRole) or "")
+        count = int(index.data(Qt.UserRole + 1) or 0)
+        metrics = option.fontMetrics
+
+        count_text = f"({count})"
+        count_width = metrics.horizontalAdvance(count_text)
+        count_right = edit_rect.left() - 6
+        count_left = count_right - count_width
+        count_rect = QRect(
+            count_left, rect.top(), count_width, rect.height()
+        )
+        painter.setPen(QColor(styles.COLOR_TEXT_MUTED))
+        painter.drawText(
+            count_rect, Qt.AlignVCenter | Qt.AlignRight, count_text
+        )
+
+        name_left = rect.left() + 6
+        name_width = max(0, count_left - 6 - name_left)
+        name_rect = QRect(
+            name_left, rect.top(), name_width, rect.height()
+        )
+        painter.setPen(QColor(styles.COLOR_TEXT))
+        painter.drawText(
+            name_rect, Qt.AlignVCenter | Qt.AlignLeft,
+            metrics.elidedText(name, Qt.ElideRight, name_width),
+        )
+        painter.restore()
+
+    def helpEvent(self, event, view, option, index):
+        if event.type() == QEvent.ToolTip:
+            edit_rect, show_rect = self.action_rects(option.rect)
+            pos = event.pos()
+            if edit_rect.contains(pos):
+                QToolTip.showText(
+                    event.globalPos(), tr("tag_explorer.edit_tooltip"), view
+                )
+                return True
+            if show_rect.contains(pos):
+                QToolTip.showText(
+                    event.globalPos(), tr("tag_explorer.search_tooltip"), view
+                )
+                return True
+            name = str(index.data(Qt.UserRole) or "")
+            count = int(index.data(Qt.UserRole + 1) or 0)
+            QToolTip.showText(
+                event.globalPos(),
+                f"{name}\n{tr_plural('tag_explorer.occurrence_count', count)}",
+                view,
+            )
+            return True
+        return super().helpEvent(event, view, option, index)
+
+
+class _TagListWidget(QListWidget):
+    """The tag list; handles the delegate's pencil / magnifier clicks."""
+
+    editRequested = Signal(str)
+    showRequested = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._row_delegate = _TagRowDelegate(self)
+        self.setItemDelegate(self._row_delegate)
+        self.setUniformItemSizes(True)
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+
+    def _action_at(self, pos):
+        index = self.indexAt(pos)
+        if not index.isValid():
+            return None, ""
+        edit_rect, show_rect = self._row_delegate.action_rects(
+            self.visualRect(index)
+        )
+        name = str(index.data(Qt.UserRole) or "")
+        if edit_rect.contains(pos):
+            return "edit", name
+        if show_rect.contains(pos):
+            return "show", name
+        return None, ""
+
+    def mouseMoveEvent(self, event):
+        action, _name = self._action_at(event.position().toPoint())
+        self.viewport().setCursor(
+            Qt.PointingHandCursor if action else Qt.ArrowCursor
+        )
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self.viewport().setCursor(Qt.ArrowCursor)
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            pos = event.position().toPoint()
+            action, name = self._action_at(pos)
+            if action:
+                index = self.indexAt(pos)
+                if index.isValid():
+                    self.setCurrentIndex(index)
+                if action == "edit":
+                    self.editRequested.emit(name)
+                else:
+                    self.showRequested.emit(name)
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
 
 
 class TagExplorerPanel(QWidget):
@@ -140,10 +298,12 @@ class TagExplorerPanel(QWidget):
         )
         body_layout.addWidget(self.filter_selector)
 
-        self.tag_list = QListWidget(body)
+        self.tag_list = _TagListWidget(body)
         self.tag_list.setObjectName("tagExplorerList")
         self.tag_list.setSelectionMode(QListWidget.SingleSelection)
         self.tag_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.tag_list.editRequested.connect(self._edit_tag)
+        self.tag_list.showRequested.connect(self._request_show_tag)
         body_layout.addWidget(self.tag_list, 1)
         outer.addWidget(body, 1)
 
@@ -214,17 +374,6 @@ class TagExplorerPanel(QWidget):
         footer_layout.addLayout(hide_row)
         outer.addWidget(footer)
 
-    def _row_button(self, icon, tooltip, parent):
-        button = QPushButton(parent)
-        button.setIcon(icon)
-        button.setIconSize(QSize(16, 16))
-        button.setFlat(True)
-        button.setCursor(Qt.PointingHandCursor)
-        button.setFixedSize(24, 24)
-        button.setToolTip(tooltip)
-        button.setStyleSheet(styles.ICON_BUTTON)
-        return button
-
     # ------------------------------------------------------------------
     # Data / list
     # ------------------------------------------------------------------
@@ -280,50 +429,11 @@ class TagExplorerPanel(QWidget):
             name = row["name"]
             count = row["entries"]
 
-            item = QListWidgetItem()
+            item = QListWidgetItem(name)
             item.setData(Qt.UserRole, name)
-
-            widget = QWidget(self.tag_list)
-            row_layout = QHBoxLayout(widget)
-            row_layout.setContentsMargins(6, 2, 2, 2)
-            row_layout.setSpacing(4)
-
-            name_label = QLabel(name, widget)
-            name_label.setStyleSheet(styles.FILE_TAG_ROW)
-            name_label.setToolTip(name)
-            name_label.setSizePolicy(
-                QSizePolicy.Expanding, QSizePolicy.Preferred
-            )
-            row_layout.addWidget(name_label, 1)
-
-            count_label = QLabel(f"({count})", widget)
-            count_label.setStyleSheet(styles.TAG_COUNT)
-            count_label.setToolTip(
-                tr_plural("tag_explorer.occurrence_count", count)
-            )
-            row_layout.addWidget(count_label)
-
-            edit_btn = self._row_button(
-                icons.pencil_icon(), tr("tag_explorer.edit_tooltip"), widget
-            )
-            edit_btn.clicked.connect(
-                lambda _checked=False, n=name: self._edit_tag(n)
-            )
-            row_layout.addWidget(edit_btn)
-
-            show_btn = self._row_button(
-                icons.magnifier_icon(), tr("tag_explorer.search_tooltip"),
-                widget,
-            )
-            show_btn.clicked.connect(
-                lambda _checked=False, n=name: self._request_show_tag(n)
-            )
-            row_layout.addWidget(show_btn)
-
-            item.setSizeHint(widget.sizeHint())
+            item.setData(Qt.UserRole + 1, count)
+            item.setSizeHint(QSize(0, _TAG_ROW_HEIGHT))
             self.tag_list.addItem(item)
-            self.tag_list.setItemWidget(item, widget)
-            self._install_row_key_filters(widget)
             self._items_by_name[name] = item
         self.tag_list.blockSignals(False)
 
@@ -426,11 +536,6 @@ class TagExplorerPanel(QWidget):
         for widget in self.findChildren(QWidget):
             self._install_key_filter(widget)
 
-    def _install_row_key_filters(self, row):
-        self._install_key_filter(row)
-        for widget in row.findChildren(QWidget):
-            self._install_key_filter(widget)
-
     def eventFilter(self, obj, event):
         if event.type() == QEvent.KeyPress and isinstance(event, QKeyEvent):
             # Text entry owns its keys: letters filter the list, Left/Right
@@ -459,24 +564,11 @@ class TagExplorerPanel(QWidget):
                     if obj is self.tag_list or obj is self.tag_list.viewport():
                         self._step_mode(delta)
                         self.focus_list()
-                    elif isinstance(obj, QWidget) and self.tag_list.isAncestorOf(obj):
-                        # The receiver can be a row action button that the
-                        # rebuild would destroy; defer it until Qt is done
-                        # delivering this key event.
-                        QTimer.singleShot(
-                            0, lambda d=delta: self._step_mode_from_row(d)
-                        )
                     else:
                         return super().eventFilter(obj, event)
                     event.accept()
                     return True
         return super().eventFilter(obj, event)
-
-    def _step_mode_from_row(self, delta):
-        if not self.isVisible():
-            return
-        self._step_mode(delta)
-        self.focus_list()
 
     def _is_panel_toggle_key(self, event):
         nav_keys = self.settings.get("navigation_keys", default={})

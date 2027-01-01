@@ -310,9 +310,6 @@ TS_MORE = (
 # re-polish the style tree each time.
 FILE_TAG_ROW = f"color: {COLOR_TEXT};"
 
-# Muted occurrence count shown next to a tag name.
-TAG_COUNT = f"color: {COLOR_TEXT_MUTED};"
-
 # Row label of the tag(s) currently shown at the playback position in the
 # File Info Panel - mirrors the emphasized chip over the video.
 FILE_TAG_ACTIVE = f"color: {COLOR_HOVER}; font-weight: bold;"

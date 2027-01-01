@@ -267,7 +267,12 @@ class FileInfoPanel(QWidget):
         value = QLabel(_NO_VALUE, self.content)
         value.setWordWrap(True)
         value.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        value.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        # A long file name / folder path with no natural break points can
+        # make QLabel's minimumSizeHint wider than the fixed-width panel,
+        # pushing the action buttons out of view.  Ignored horizontally
+        # lets the layout wrap the value into the available width.
+        value.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        value.setMinimumWidth(0)
         form.addRow(label, value)
         return value
 

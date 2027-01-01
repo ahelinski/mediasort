@@ -14,9 +14,10 @@ the Browse panel; showing one hides the other.  It has one section:
   timestamp entry counts separately), a pencil to edit the tag and a
   magnifier to show its next occurrence through MainWindow.
 * tag-preview filters at the bottom (skip images / skip videos / skip
-  entries scored below a threshold).  They affect only the files selected
-  by the magnifier and its tag-browse sequence; the tag list and its counts
-  never change.
+  entries scored below a threshold / only whole-file tags / only timestamp
+  entries).  They affect only the files and occurrences selected by the
+  magnifier and its tag-browse sequence; the tag list and its counts never
+  change.
 
 Recent orders by the latest assignment in the tag's subtree, Popular by
 the number of occurrences in the subtree (timestamps included as separate
@@ -217,7 +218,7 @@ class TagExplorerPanel(QWidget):
 
     hideRequested = Signal()
     browseRequested = Signal()
-    showTagRequested = Signal(str, bool, bool, object)
+    showTagRequested = Signal(str, object)
     tagDeleted = Signal(str)
     tagMerged = Signal(str, str)
 
@@ -342,6 +343,30 @@ class TagExplorerPanel(QWidget):
         skip_row.addWidget(self.skip_videos_cb)
         skip_row.addStretch(1)
         footer_layout.addLayout(skip_row)
+
+        only_row = QHBoxLayout()
+        only_row.setContentsMargins(0, 0, 0, 0)
+        only_row.setSpacing(12)
+        self.only_tag_cb = QCheckBox(
+            tr("tag_explorer.preview.only_tag"), footer
+        )
+        self.only_timestamp_cb = QCheckBox(
+            tr("tag_explorer.preview.only_timestamp"), footer
+        )
+        self.only_tag_cb.setToolTip(
+            tr("tag_explorer.preview.only_tag_tooltip")
+        )
+        self.only_timestamp_cb.setToolTip(
+            tr("tag_explorer.preview.only_timestamp_tooltip")
+        )
+        self.only_tag_cb.toggled.connect(self._on_only_tag_toggled)
+        self.only_timestamp_cb.toggled.connect(
+            self._on_only_timestamp_toggled
+        )
+        only_row.addWidget(self.only_tag_cb)
+        only_row.addWidget(self.only_timestamp_cb)
+        only_row.addStretch(1)
+        footer_layout.addLayout(only_row)
 
         score_row = QHBoxLayout()
         score_row.setContentsMargins(0, 0, 0, 0)
@@ -477,10 +502,24 @@ class TagExplorerPanel(QWidget):
     def _on_score_toggled(self, checked):
         self.score_spin.setEnabled(checked)
 
+    def _on_only_tag_toggled(self, checked):
+        if checked and self.only_timestamp_cb.isChecked():
+            self.only_timestamp_cb.blockSignals(True)
+            self.only_timestamp_cb.setChecked(False)
+            self.only_timestamp_cb.blockSignals(False)
+
+    def _on_only_timestamp_toggled(self, checked):
+        if checked and self.only_tag_cb.isChecked():
+            self.only_tag_cb.blockSignals(True)
+            self.only_tag_cb.setChecked(False)
+            self.only_tag_cb.blockSignals(False)
+
     def preview_options(self):
         return {
             "skip_images": self.skip_images_cb.isChecked(),
             "skip_videos": self.skip_videos_cb.isChecked(),
+            "only_tag": self.only_tag_cb.isChecked(),
+            "only_timestamp": self.only_timestamp_cb.isChecked(),
             "min_score": (
                 int(self.score_spin.value())
                 if self.score_cb.isChecked() else None
@@ -488,13 +527,7 @@ class TagExplorerPanel(QWidget):
         }
 
     def _request_show_tag(self, name):
-        options = self.preview_options()
-        self.showTagRequested.emit(
-            name,
-            options["skip_images"],
-            options["skip_videos"],
-            options["min_score"],
-        )
+        self.showTagRequested.emit(name, self.preview_options())
 
     def _step_mode(self, delta):
         """Move to the previous/next mode without wrapping."""

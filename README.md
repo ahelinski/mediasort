@@ -452,9 +452,11 @@ other side panels, does not pause the video.
 - The bottom **Tag preview filters** — **Skip Images**, **Skip Videos**
   (mutually exclusive) and **Skip tags with score below** with a number —
   choose only which files/entries the magnifier and its tag-browse sequence
-  walk. They never change the tag list or its occurrence counts. Files are
-  always ordered by their highest score, and a changed filter or tag starts
-  again at the top-scored file.
+  walk. **Only Tag** and **Only Timestamp** (also mutually exclusive)
+  further restrict the preview to whole-file entries or timestamp entries.
+  They never change the tag list or its occurrence counts. Files are always
+  ordered by their highest score, and a changed filter or tag starts again
+  at the top-scored file.
 - The pencil opens an edit dialog with the tag's statistics: number of
   tagged files, number of timestamp entries, and when it was added last. The
   name field (the tag selector in input-only mode) accepts a new name, which
@@ -836,7 +838,7 @@ selection.
 Example: to make quitting work under both `Esc` and `Q`, just set
 `"quit": ["Escape", "Q"]`.
 
-### Quick tags (auto-tags)
+### Quick tags and quick timestamps (auto-tags)
 
 Quick tags are **user-defined — none are configured by default** (no tag
 name is imposed). Add a key-to-tag mapping under `"quick_tags"` in
@@ -858,6 +860,24 @@ used by an earlier action, that action takes precedence.
 Earlier versions wrote `Rating 1` … `Rating 5` into `quick_tags` by default.
 Those entries are no longer added automatically. If they already exist in
 your settings file, they are ordinary user entries — remove them if unwanted.
+
+Quick timestamp tags use the same idea for a video's current playback second.
+Add a separate mapping under `"quick_timestamps"` in `settings.json`
+(`"quickTimestamps"` is accepted as an alias), for example:
+
+```json
+"quick_timestamps": {
+  "2": "Highlight",
+  "F3": "Marker"
+}
+```
+
+While a video is shown, pressing the key assigns the tag on its right at the
+current second; on a photo the key does nothing. The F1 shortcut reference
+lists these entries separately and shows the same "none configured" hint when
+the mapping is empty. Keys are checked after the other shortcuts, and on a
+video a quick-timestamp binding takes precedence over a quick-tag binding
+using the same key.
 
 You can also change the list of extensions treated as photos/videos
 (`image_extensions`, `video_extensions`), the history limit

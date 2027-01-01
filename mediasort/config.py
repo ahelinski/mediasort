@@ -158,8 +158,37 @@ DEFAULT_SETTINGS = {
     # MainWindow._handle_key_press). Empty by default - no auto tags are
     # imposed; users add their own entries here. The F1 shortcut reference
     # shows the configured entries and an example of this notation.
-    "quick_tags": {}
+    "quick_tags": {},
+    # Quick timestamp tags: keyboard key -> tag name (e.g. {"2": "Highlight"}).
+    # While a VIDEO is displayed, pressing the key assigns the tag at the
+    # current playback second; photos ignore it.  On a video a quick
+    # timestamp wins over a quick tag using the same key.  Empty by default.
+    # "quickTimestamps" is accepted as an alias.
+    "quick_timestamps": {}
 }
+
+
+def quick_timestamps_map(settings):
+    """Return ``(mapping, key_name)`` for the quick timestamp bindings.
+
+    ``quick_timestamps`` is the preferred settings key; ``quickTimestamps``
+    is accepted as an alias.  A non-empty primary mapping wins; when the
+    primary is empty the alias is used.
+    """
+    data = getattr(settings, "data", None)
+    if not isinstance(data, dict):
+        return {}, "quick_timestamps"
+    primary = data.get("quick_timestamps")
+    alias = data.get("quickTimestamps")
+    if isinstance(primary, dict) and primary:
+        return primary, "quick_timestamps"
+    if isinstance(alias, dict) and alias:
+        return alias, "quickTimestamps"
+    if isinstance(primary, dict):
+        return primary, "quick_timestamps"
+    if isinstance(alias, dict):
+        return alias, "quickTimestamps"
+    return {}, "quick_timestamps"
 
 
 class Settings:

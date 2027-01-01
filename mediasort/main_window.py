@@ -12,7 +12,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtMultimedia import QMediaPlayer
 
-from .config import Settings
+from .config import Settings, quick_timestamps_map
 from .i18n import tr, tr_plural
 from . import icons, styles
 from .tag_hierarchy import (
@@ -597,7 +597,7 @@ class MainWindow(QMainWindow):
 
     def _tag_preview_instances(
         self, tag_name, skip_images=False, skip_videos=False,
-        min_score=None,
+        min_score=None, only_tag=False, only_timestamp=False,
     ):
         """Choose and order the occurrences used by the tag preview.
 
@@ -605,8 +605,9 @@ class MainWindow(QMainWindow):
         then by filename/path; within a file the database order is kept
         (whole-file entry first, then timestamps ascending).  Nonexistent
         files and entries scored below `min_score` are dropped;
-        skip_images / skip_videos drop files of that kind by extension.
-        Returns ``(ordered_instances, file_order)``.
+        skip_images / skip_videos drop files of that kind by extension;
+        only_tag keeps only whole-file entries and only_timestamp keeps only
+        timestamp entries.  Returns ``(ordered_instances, file_order)``.
         """
         scored = self.tags_db.instances_for_tag_scored(tag_name)
         self._tag_mode_scores = {
@@ -619,6 +620,10 @@ class MainWindow(QMainWindow):
             if not Path(path).exists():
                 continue
             if min_score is not None and int(score) < int(min_score):
+                continue
+            if only_tag and ts is not None:
+                continue
+            if only_timestamp and ts is None:
                 continue
             if skip_images or skip_videos:
                 kind = kind_for_path(path, image_exts, video_exts)
@@ -646,6 +651,7 @@ class MainWindow(QMainWindow):
     def goto_tag_instance(
         self, tag_name, skip_images=False, skip_videos=False,
         min_score=_USE_BROWSE_TAG_FILTER,
+        only_tag=False, only_timestamp=False,
     ):
         """Magnifier action of the Tag Explorer and Manage All Tags
         windows: show the next occurrence of `tag_name`.
@@ -662,8 +668,10 @@ class MainWindow(QMainWindow):
         extension.  ``min_score`` drops entries scored below the threshold;
         ``None`` explicitly disables that filter.  When the argument is
         omitted (the legacy Manage All Tags call), the Browse panel's
-        current score threshold is used instead.  Nonexistent files are
-        ignored.
+        current score threshold is used instead.  ``only_tag`` keeps only
+        whole-file entries, while ``only_timestamp`` keeps only timestamp
+        entries (the Tag Explorer panel makes these two mutually
+        exclusive).  Nonexistent files are ignored.
 
         The panel stays open - the file is changed through the normal
         display path, and tag-browse mode receives the filtered,
@@ -674,10 +682,14 @@ class MainWindow(QMainWindow):
         ordered, file_order = self._tag_preview_instances(
             tag_name, skip_images=skip_images,
             skip_videos=skip_videos, min_score=min_score,
+            only_tag=only_tag, only_timestamp=only_timestamp,
         )
         if not ordered:
             return
-        options = (bool(skip_images), bool(skip_videos), min_score)
+        options = (
+            bool(skip_images), bool(skip_videos), min_score,
+            bool(only_tag), bool(only_timestamp),
+        )
         previous = self._magnifier_tour
         same_preview = (
             previous is not None
@@ -2143,6 +2155,9 @@ class MainWindow(QMainWindow):
         kind = self.current_kind()
         video_keys = self.settings.get("video_keys", default={})
         quick_tags = self.settings.get("quick_tags", default={})
+        quick_timestamps, _quick_timestamps_key = quick_timestamps_map(
+            self.settings
+        )
 
         if matches_any(event, nav_keys.get("quit", ["Escape"])):
             self.close()
@@ -2266,6 +2281,19 @@ class MainWindow(QMainWindow):
         if matches_any(event, nav_keys.get("show_db_management_dialog", ["F10"])):
             self._open_db_management_dialog()
             return True
+
+        # Quick Timestamps (video only): assign at the current playback
+        # second.  Checked before quick tags so on a video a quick-timestamp
+        # binding wins over a quick-tag binding using the same key.
+        if kind == "video":
+            matching_quick_timestamp = matching_trigger(
+                event, quick_timestamps.keys()
+            )
+            if matching_quick_timestamp:
+                self._assign_quick_timestamp(
+                    quick_timestamps.get(matching_quick_timestamp)
+                )
+                return True
 
         # Quick Tags
         matching_quick_tag = matching_trigger(event, quick_tags.keys())
@@ -2699,7 +2727,7 @@ class MainWindow(QMainWindow):
             )
             panel.hideRequested.connect(self._hide_tag_explorer_panel)
             panel.browseRequested.connect(self._show_browse_panel)
-            panel.showTagRequested.connect(self.goto_tag_instance)
+            panel.showTagRequested.connect(self._preview_tag_from_explorer)
             panel.tagDeleted.connect(self.on_tag_deleted)
             panel.tagMerged.connect(self.on_tag_merged)
             self._tag_explorer_panel = panel
@@ -2744,6 +2772,19 @@ class MainWindow(QMainWindow):
         panel = getattr(self, "_tag_explorer_panel", None)
         if panel is not None and panel.isVisible():
             panel.reload()
+
+    def _preview_tag_from_explorer(self, tag_name, options):
+        """Run the Tag Explorer's magnifier with its current bottom
+        filters (the panel passes them as one options dict)."""
+        options = options or {}
+        self.goto_tag_instance(
+            tag_name,
+            skip_images=bool(options.get("skip_images")),
+            skip_videos=bool(options.get("skip_videos")),
+            min_score=options.get("min_score"),
+            only_tag=bool(options.get("only_tag")),
+            only_timestamp=bool(options.get("only_timestamp")),
+        )
 
     # ------------------------------------------------------------------
     # File Info Panel (non-modal, T)
@@ -2863,6 +2904,19 @@ class MainWindow(QMainWindow):
         ) is None:
             return
         self._update_timestamp_tags()
+
+    def _assign_quick_timestamp(self, name):
+        """Assign a quick-timestamp tag at the current video second."""
+        path = self.current_path()
+        if not path or self.current_kind() != "video":
+            return
+        normalized = self.tags_db.normalize_tag(name)
+        if not normalized:
+            return
+        second = max(int(self.video_viewer.player.position()) // 1000, 0)
+        self.tags_db.assign_tag(normalized, path, timestamp_sec=second)
+        self._update_timestamp_tags()
+        self._refresh_tag_explorer_panel()
 
 
     # ------------------------------------------------------------------

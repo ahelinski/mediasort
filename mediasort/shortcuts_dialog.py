@@ -2,9 +2,10 @@
 
 The window lists the effective bindings from settings.json together with
 the built-in defaults that fill any action missing from the file, the
-quick-tag keys, and the fixed keyboard shortcuts handled directly by the
-dialogs.  The source column tells the user whether a row comes from the
-settings file, from the application defaults, or is built into the code.
+quick-tag and quick-timestamp keys, and the fixed keyboard shortcuts
+handled directly by the dialogs.  The source column tells the user whether
+a row comes from the settings file, from the application defaults, or is
+built into the code.
 The settings-file path is a link: clicking it opens the file in the system's
 default editor/associated application.
 """
@@ -19,7 +20,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QFrame,
 )
 
-from .config import DEFAULT_SETTINGS
+from .config import DEFAULT_SETTINGS, quick_timestamps_map
 from .i18n import tr
 from .key_utils import shortcut_label
 from . import styles
@@ -240,6 +241,13 @@ def shortcut_sections(settings):
         _quick_tag_rows(raw, effective, defaults),
     ))
 
+    # -- Quick timestamps ----------------------------------------------
+    sections.append(_section(
+        "shortcuts_dialog.section.quick_timestamps",
+        "shortcuts_dialog.note.quick_timestamps",
+        _quick_timestamp_rows(settings),
+    ))
+
     # -- Built-in dialog shortcuts -------------------------------------
     rows = [
         (
@@ -275,6 +283,27 @@ def _quick_tag_rows(raw, effective, defaults):
         ))
     if not rows:
         rows.append((tr("shortcuts_dialog.quick_tags_none"), "", ""))
+    return rows
+
+
+def _quick_timestamp_rows(settings):
+    quick, key_name = quick_timestamps_map(settings)
+    raw = _read_raw_settings(settings)
+    raw_quick = raw.get(key_name) if isinstance(raw, dict) else None
+    rows = []
+    for key, tag in quick.items():
+        source = (
+            _SOURCE_FILE
+            if isinstance(raw_quick, dict) and key in raw_quick
+            else _SOURCE_DEFAULT
+        )
+        rows.append((
+            tr("shortcuts_dialog.quick_timestamp", tag=str(tag)),
+            format_triggers(str(key)),
+            source,
+        ))
+    if not rows:
+        rows.append((tr("shortcuts_dialog.quick_timestamps_none"), "", ""))
     return rows
 
 
